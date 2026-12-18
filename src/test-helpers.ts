@@ -4,7 +4,7 @@ import {
   type FetchApiOptions,
 } from "./api-client.ts";
 
-/** Disable automatic 429 retries unless a test opts in explicitly. */
+/** Disable automatic 429 retries and isolate caching unless a test opts in explicitly. */
 export function createTestFetchApi(
   fetchImpl: typeof fetch,
   options: FetchApiOptions = {},
@@ -12,6 +12,7 @@ export function createTestFetchApi(
 ) {
   return createFetchApi(env, fetchImpl, {
     maxRateLimitRetries: 0,
+    enableCache: false,
     sleep: async () => {},
     ...options,
   });
@@ -75,11 +76,32 @@ export const MOCK_TRANSLATIONS = [
     description: "Classic English translation",
   },
   {
+    id: "bsb",
+    name: "Berean Standard Bible",
+    language: "en",
+    license: "CC BY 4.0 / Public Domain",
+    description: "Contemporary English translation (66 books)",
+  },
+  {
     id: "wlc",
     name: "Westminster Leningrad Codex",
     language: "he",
     license: "Public Domain",
     description: "Hebrew Old Testament text",
+  },
+  {
+    id: "tcgnt",
+    name: "Text-Critical Greek New Testament",
+    language: "grc",
+    license: "CC BY-SA 4.0",
+    description: "Byzantine-priority Greek New Testament",
+  },
+  {
+    id: "sblgnt",
+    name: "SBL Greek New Testament",
+    language: "grc",
+    license: "CC BY 4.0",
+    description: "Critically edited Greek New Testament",
   },
 ] as const;
 

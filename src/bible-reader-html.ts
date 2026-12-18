@@ -505,11 +505,21 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
     let translationsLoading = false;
     let translationsError = null;
 
-    // HTML escape helper to prevent XSS
+    // HTML escape helper to prevent XSS in both element text and quoted attributes
     function escapeHtml(str) {
-      const div = document.createElement("div");
-      div.textContent = str;
-      return div.innerHTML;
+      return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    function findByDataset(container, selector, key, value) {
+      for (const node of container.querySelectorAll(selector)) {
+        if (node.dataset[key] === value) return node;
+      }
+      return null;
     }
 
     ${BIBLE_READER_INLINE_UTILS}
@@ -895,12 +905,13 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
           // Escape API data to prevent XSS if backend is compromised
           const safeId = escapeHtml(book.id);
           const safeName = escapeHtml(book.name);
-          html += '<button type="button" class="book-row' + (isExpanded ? ' expanded' : '') + '" data-book="' + safeId + '" data-name="' + safeName + '" data-chapters="' + book.chapters + '" aria-label="Show chapters for ' + safeName + '" aria-expanded="' + isExpanded + '" aria-controls="book-chapters-' + safeId + '">';
+          const chapterCount = Math.max(0, Math.min(200, Number.parseInt(String(book.chapters), 10) || 0));
+          html += '<button type="button" class="book-row' + (isExpanded ? ' expanded' : '') + '" data-book="' + safeId + '" data-name="' + safeName + '" data-chapters="' + chapterCount + '" aria-label="Show chapters for ' + safeName + '" aria-expanded="' + isExpanded + '" aria-controls="book-chapters-' + safeId + '">';
           html += '<span class="book-name">' + safeName + '</span>';
-          html += '<span class="book-chapters-count">' + book.chapters + ' ch</span>';
+          html += '<span class="book-chapters-count">' + chapterCount + ' ch</span>';
           html += '</button>';
           html += '<div class="chapter-grid' + (isExpanded ? ' expanded' : '') + '" id="book-chapters-' + safeId + '" data-book-chapters="' + safeId + '">';
-          for (let i = 1; i <= book.chapters; i++) {
+          for (let i = 1; i <= chapterCount; i++) {
             html += '<button class="chapter-btn" data-book-name="' + safeName + '" data-chapter="' + i + '">' + i + '</button>';
           }
           html += '</div>';
@@ -925,9 +936,9 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
       bookListEl.querySelectorAll(".testament-header").forEach(el => {
         el.addEventListener("click", () => {
           const testament = el.dataset.testament;
-          const booksEl = bookListEl.querySelector('[data-testament-books="' + testament + '"]');
+          const booksEl = findByDataset(bookListEl, ".testament-books", "testamentBooks", testament);
           el.classList.toggle("collapsed");
-          booksEl.classList.toggle("collapsed");
+          booksEl?.classList.toggle("collapsed");
           el.setAttribute("aria-expanded", String(!el.classList.contains("collapsed")));
         });
       });
@@ -939,17 +950,17 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
 
           // Collapse previous
           if (expandedBook) {
-            const expandedBookEl = bookListEl.querySelector('.book-row[data-book="' + expandedBook + '"]');
+            const expandedBookEl = findByDataset(bookListEl, ".book-row", "book", expandedBook);
             expandedBookEl?.classList.remove("expanded");
             expandedBookEl?.setAttribute("aria-expanded", "false");
-            bookListEl.querySelector('[data-book-chapters="' + expandedBook + '"]')?.classList.remove("expanded");
+            findByDataset(bookListEl, ".chapter-grid", "bookChapters", expandedBook)?.classList.remove("expanded");
           }
 
           // Expand new (if different)
           if (!wasExpanded) {
             el.classList.add("expanded");
             el.setAttribute("aria-expanded", "true");
-            bookListEl.querySelector('[data-book-chapters="' + bookId + '"]')?.classList.add("expanded");
+            findByDataset(bookListEl, ".chapter-grid", "bookChapters", bookId)?.classList.add("expanded");
             expandedBook = bookId;
           } else {
             el.setAttribute("aria-expanded", "false");

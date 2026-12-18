@@ -68,3 +68,43 @@ describe("Bible reader accessibility markup", () => {
     assert.match(BIBLE_READER_HTML, /--jesus: #cf222e/);
   });
 });
+
+describe("Bible reader XSS and selector hardening", () => {
+  function extractEscapeHtml() {
+    const match = BIBLE_READER_HTML.match(/function escapeHtml\(str\)\s*\{[\s\S]*?\n\s*\}/);
+    assert.ok(match, "expected escapeHtml function in BIBLE_READER_HTML");
+    const ctx: Record<string, unknown> = {};
+    vm.runInNewContext(match[0], ctx);
+    return ctx.escapeHtml as (str: unknown) => string;
+  }
+
+  it("escapes all HTML special characters including single and double quotes", () => {
+    const escapeHtml = extractEscapeHtml();
+    assert.equal(
+      escapeHtml(`" onclick="alert(1)`),
+      "&quot; onclick=&quot;alert(1)"
+    );
+    assert.equal(
+      escapeHtml(`' onmouseover='evil()`),
+      "&#39; onmouseover=&#39;evil()"
+    );
+    assert.equal(
+      escapeHtml(`<script>&"test"</script>`),
+      "&lt;script&gt;&amp;&quot;test&quot;&lt;/script&gt;"
+    );
+    assert.equal(escapeHtml(null), "");
+    assert.equal(escapeHtml(undefined), "");
+  });
+
+  it("uses findByDataset instead of string-interpolated CSS attribute selectors", () => {
+    assert.match(BIBLE_READER_HTML, /function findByDataset\(/);
+    assert.doesNotMatch(BIBLE_READER_HTML, /querySelector\('\[data-book/);
+    assert.doesNotMatch(BIBLE_READER_HTML, /querySelector\('\.book-row\[data-book/);
+    assert.doesNotMatch(BIBLE_READER_HTML, /querySelector\('\[data-testament-books/);
+  });
+
+  it("sanitizes book chapter counts to bounded integers before interpolating into HTML", () => {
+    assert.match(BIBLE_READER_HTML, /const chapterCount = Math\.max\(0, Math\.min\(200, Number\.parseInt\(String\(book\.chapters\), 10\) \|\| 0\)\)/);
+  });
+});
+
