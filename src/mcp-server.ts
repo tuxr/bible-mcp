@@ -1,6 +1,9 @@
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import {
+  McpServer,
+  type GetPromptResult,
+  type ToolAnnotations,
+} from "@modelcontextprotocol/server";
 import { z } from "zod";
-import type { GetPromptResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import {
   registerAppTool,
   registerAppResource,
@@ -770,7 +773,7 @@ Examples: id="G25", id="H7225", ids=["G25", "G2316", "G2889"]`,
         lines.push("");
       }
 
-      return { content: [{ type: "text", text: lines.join("\n").trim() }] };
+      return { content: [{ type: "text" as const, text: lines.join("\n").trim() }] };
     }
   );
 
@@ -975,7 +978,7 @@ Supports: verses ("John 3:16"), ranges ("Romans 8:28-39"), chapters ("Genesis 1"
         ].join("\n");
 
         return {
-          content: [{ type: "text", text: textOutput }],
+          content: [{ type: "text" as const, text: textOutput }],
           structuredContent: readerStructuredContent(
             {
               viewType: "chapter",
@@ -1013,7 +1016,7 @@ Supports: verses ("John 3:16"), ranges ("Romans 8:28-39"), chapters ("Genesis 1"
           : null;
 
         return {
-          content: [{ type: "text", text: textOutput }],
+          content: [{ type: "text" as const, text: textOutput }],
           structuredContent: readerStructuredContent(
             {
               viewType: "verses",
