@@ -127,7 +127,7 @@ server.registerTool(
 
 ## Version Constraints & CI
 
-- Keep `@modelcontextprotocol/sdk` (`^1.26.0`), `agents` (`^0.5.1`), and `zod` (`^3.24.2`) aligned — upgrading `agents` to `0.22+` requires a coordinated `zod` v4 migration.
+- Uses the stateless MCP SDK v2 stack: `agents` (`^0.37.1`, `agents/mcp/server`), `@modelcontextprotocol/server` (`2.4.0`), `@modelcontextprotocol/ext-apps` (`^2.2.0`), and `zod` (`^4.6.7`).
 - `.github/workflows/ci.yml` runs `npm ci`, `npm run typecheck`, and `npm test` on pushes and pull requests to `main`.
 - Always work on a feature branch and open a PR; merging to `main` deploys automatically via Cloudflare Workers Builds.
 

@@ -1,8 +1,7 @@
-import { createMcpHandler } from "agents/mcp";
+import { createMcpHandler, type StatelessMcpHandler } from "agents/mcp/server";
 import {
   createFetchApi,
   type BibleApiEnv,
-  type FetchApi,
 } from "./api-client.js";
 import { createServer } from "./mcp-server.js";
 
@@ -48,15 +47,19 @@ export const SERVER_INFO = {
 const SERVER_INFO_JSON = JSON.stringify(SERVER_INFO, null, 2);
 
 // =============================================================================
-// Per-env API Client cache (preserves isolate LRU cache without module-level env capture)
+// Per-env Stateless MCP Handler cache (preserves isolate LRU cache, fresh McpServer per request)
 // =============================================================================
-const fetchApiByEnv = new WeakMap<BibleApiEnv, FetchApi>();
+const mcpHandlerByEnv = new WeakMap<BibleApiEnv, StatelessMcpHandler>();
 
-function getFetchApi(env: BibleApiEnv): FetchApi {
-  let cached = fetchApiByEnv.get(env);
+function getMcpHandler(env: BibleApiEnv): StatelessMcpHandler {
+  let cached = mcpHandlerByEnv.get(env);
   if (!cached) {
-    cached = createFetchApi(env);
-    fetchApiByEnv.set(env, cached);
+    const fetchApi = createFetchApi(env);
+    // Public, unauthenticated, read-only MCP endpoint accessed by arbitrary browser-based clients
+    cached = createMcpHandler(() => createServer(fetchApi), {
+      allowedOriginHostnames: "*",
+    });
+    mcpHandlerByEnv.set(env, cached);
   }
   return cached;
 }
@@ -89,11 +92,9 @@ export default {
       });
     }
 
-    // MCP protocol handler - new server instance per request, shared per-env isolate API cache
+    // Stateless MCP protocol handler (SDK v2 factory invokes createServer per request)
     if (path === "/mcp" || path.startsWith("/mcp/")) {
-      const server = createServer(getFetchApi(env));
-      const mcpHandler = createMcpHandler(server);
-      return mcpHandler(request, env, ctx);
+      return getMcpHandler(env)(request, env, ctx);
     }
 
     // Redirect common variations to the right place

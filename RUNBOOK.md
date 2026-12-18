@@ -63,7 +63,7 @@ npm run test:coverage
 npx wrangler deploy --dry-run
 ```
 
-- Confirm `@modelcontextprotocol/sdk` (`^1.26.0`), `agents` (`^0.5.1`), and `zod` (`^3.24.2`) remain aligned.
+- Confirm `agents` (`^0.37.1`), `@modelcontextprotocol/server` (`2.4.0`), `@modelcontextprotocol/ext-apps` (`^2.2.0`), and `zod` (`^4.6.7`) remain aligned.
 
 ## Prod smoke tests (post-deploy)
 
