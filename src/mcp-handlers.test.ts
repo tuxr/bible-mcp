@@ -692,6 +692,11 @@ describe("isChapterReference", () => {
     assert.deepEqual(isChapterReference("Genesis 1"), { isChapter: true, book: "Genesis", chapter: 1 });
     assert.deepEqual(isChapterReference("1 John 3"), { isChapter: true, book: "1 John", chapter: 3 });
     assert.deepEqual(isChapterReference("  Psalm 23  "), { isChapter: true, book: "Psalm", chapter: 23 });
+    assert.deepEqual(isChapterReference("Jude 1"), { isChapter: true, book: "Jude", chapter: 1 });
+    assert.deepEqual(isChapterReference("Jude 5"), { isChapter: false });
+    assert.deepEqual(isChapterReference("Philemon 6"), { isChapter: false });
+    assert.deepEqual(isChapterReference("3 John 4"), { isChapter: false });
+    assert.deepEqual(isChapterReference("Obadiah 3"), { isChapter: false });
     assert.deepEqual(isChapterReference("Psalm 23, 24"), { isChapter: false });
     assert.deepEqual(isChapterReference("Romans 14:14, 22-23"), { isChapter: false });
     assert.deepEqual(isChapterReference("John 3:16"), { isChapter: false });
@@ -873,6 +878,7 @@ describe("MCP tool annotations, new tools, prompts, and resources", () => {
               gloss: "book, scroll",
             },
           },
+          attribution: [{ name: "STEPBible TAGNT" }, { name: "SBLGNT" }],
           navigation: {
             previous: { book: "Malachi", chapter: 4, testament: "OT" as const },
             next: { book: "Matthew", chapter: 2, testament: "NT" as const },
@@ -893,6 +899,7 @@ describe("MCP tool annotations, new tools, prompts, and resources", () => {
     assert.ok(requestedPaths.some((p) => p.includes("words=1")));
     assert.match(text, /Βίβλος \[βίβλος, G976, N-NSF\] "book"/);
     assert.match(text, /G976 βίβλος \(biblos\) — book, scroll/);
+    assert.match(text, /Sources: STEPBible TAGNT; SBLGNT/);
     assert.match(text, /← Malachi 4 \[OT\] \| Matthew 2 →/);
   });
 

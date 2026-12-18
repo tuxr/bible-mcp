@@ -337,10 +337,23 @@ const DEFAULT_COMPARE_TRANSLATIONS = ["bsb", "web", "kjv"] as const;
 // Helpers
 // =============================================================================
 
+const SINGLE_CHAPTER_BOOK_KEYS = new Set([
+  "obadiah", "obad", "ob", "oba",
+  "philemon", "phlm", "phm", "philem", "pm",
+  "2john", "2jn", "2jo", "2jhn", "iijohn", "iijn",
+  "3john", "3jn", "3jo", "3jhn", "iiijohn", "iiijn",
+  "jude", "jud", "jd",
+  "prayerofmanasseh", "manasseh", "prman", "man",
+  "letterofjeremiah", "epjer", "lje",
+  "prayerofazariah", "s3y",
+  "susanna", "sus",
+  "belandthedragon", "bel",
+]);
+
 /**
  * Detect whether a reference is a single chapter reference (e.g., "Genesis 1",
  * "Psalm 23", "1 John 3") vs a verse, range, or comma-separated reference
- * (e.g., "John 3:16", "Psalm 23, 24", "Romans 8:28-39").
+ * (e.g., "John 3:16", "Jude 5", "Psalm 23, 24", "Romans 8:28-39").
  */
 export function isChapterReference(
   reference: string
@@ -354,9 +367,14 @@ export function isChapterReference(
 
   const match = normalized.match(/^(.+?)\s+(\d+)$/);
   if (match) {
+    const book = match[1].trim();
     const chapter = Number.parseInt(match[2], 10);
     if (Number.isInteger(chapter) && chapter > 0) {
-      return { isChapter: true, book: match[1].trim(), chapter };
+      const bookKey = book.toLowerCase().replace(/[^a-z0-9]/g, "");
+      if (chapter > 1 && SINGLE_CHAPTER_BOOK_KEYS.has(bookKey)) {
+        return { isChapter: false };
+      }
+      return { isChapter: true, book, chapter };
     }
   }
 
@@ -510,6 +528,10 @@ Examples: ("Genesis", 1), ("PSA", 23), ("JHN", 3, translation="sblgnt", include_
           const translit = entry.transliteration ? ` (${entry.transliteration})` : "";
           lines.push(`• ${entry.strong} ${entry.lemma}${translit}${gloss}`);
         }
+      }
+
+      if (include_words && data.attribution && data.attribution.length > 0) {
+        lines.push("", `Sources: ${data.attribution.map((a) => a.name).join("; ")}`);
       }
 
       lines.push(
