@@ -506,9 +506,19 @@
         <div class="tool-header">
           <span class="tool-name">get_chapter</span>
         </div>
-        <p class="tool-desc">Get a full chapter with navigation hints for sequential reading.</p>
+        <p class="tool-desc">Get a full chapter with prev/next navigation hints and optional word-study tagging (Strong's, lemmas, morphology, glosses) for WLC, TCGNT, and SBLGNT.</p>
         <div class="tool-examples">
-          Examples: <code>Genesis 1</code>, <code>Psalm 23</code>, <code>Romans 8</code> — includes prev/next chapter links
+          Examples: <code>Genesis 1</code>, <code>Psalm 23</code>, <code>John 3 (sblgnt, include_words=true)</code>
+        </div>
+      </div>
+
+      <div class="tool">
+        <div class="tool-header">
+          <span class="tool-name">compare_translations</span>
+        </div>
+        <p class="tool-desc">Compare the same verse or passage across 2 to 6 translations in parallel in a single call.</p>
+        <div class="tool-examples">
+          Examples: Compare <code>John 3:16</code> across <code>bsb</code>, <code>web</code>, <code>kjv</code>, and <code>sblgnt</code>
         </div>
       </div>
 
@@ -516,9 +526,19 @@
         <div class="tool-header">
           <span class="tool-name">search_bible</span>
         </div>
-        <p class="tool-desc">Full-text search across all 74,000+ verses. Filter by book or testament.</p>
+        <p class="tool-desc">Full-text search across ~144,500 verses in English, Hebrew, and Greek (automatic diacritic folding). Filter by book or testament (<code>OT</code>, <code>NT</code>, <code>AP</code>, <code>OT,NT</code>).</p>
         <div class="tool-examples">
-          Examples: Search for <code>love</code>, <code>faith</code> in Romans, <code>peace</code> in New Testament
+          Examples: Search for <code>love</code>, <code>faith</code> in Romans, <code>κοσμον</code> in SBLGNT, <code>אלהים</code> in WLC
+        </div>
+      </div>
+
+      <div class="tool">
+        <div class="tool-header">
+          <span class="tool-name">lookup_lexicon</span>
+        </div>
+        <p class="tool-desc">Look up Greek (<code>G*</code>) and Hebrew (<code>H*</code>) Strong's lexicon entries by single ID or batch (up to 50 IDs) with lemma, transliteration, gloss, definition, and occurrence count.</p>
+        <div class="tool-examples">
+          Examples: <code>G25</code> (agapaō), <code>H7225</code> (reshit), batch <code>["G25", "G2316", "G2889"]</code>
         </div>
       </div>
 
@@ -536,7 +556,7 @@
         <div class="tool-header">
           <span class="tool-name">list_translations</span>
         </div>
-        <p class="tool-desc">View all available Bible translations with details.</p>
+        <p class="tool-desc">View all 6 available Bible translations with details.</p>
       </div>
 
       <div class="tool">
@@ -553,14 +573,14 @@
     <section>
       <h2>Example Prompts</h2>
       <div class="prompts-grid">
-        <div class="prompt">Present Romans 8:28-39</div>
-        <div class="prompt">Show me John 3:16 in the reader</div>
-        <div class="prompt">Search the Bible for 'faith' in the New Testament</div>
-        <div class="prompt">What does the Bible say about love?</div>
+        <div class="prompt">Compare John 3:16 across BSB, WEB, KJV, and SBLGNT</div>
+        <div class="prompt">Show me Romans 8:28-39 in the interactive reader</div>
+        <div class="prompt">Look up Strong's G25 and G2889 in the Greek lexicon</div>
+        <div class="prompt">Get John 3 in SBLGNT with word-study tagging</div>
+        <div class="prompt">Search the Bible (OT,NT) for 'faith'</div>
+        <div class="prompt">Read Genesis 1:1 in WLC Hebrew</div>
         <div class="prompt">Show me a random Psalm</div>
         <div class="prompt">List the books of the Apocrypha</div>
-        <div class="prompt">Find verses about forgiveness in Matthew</div>
-        <div class="prompt">Give me an encouraging verse from Proverbs</div>
       </div>
     </section>
 
@@ -576,24 +596,35 @@
           <span class="translation-name">King James Version</span>
         </div>
         <div class="translation">
+          <span class="translation-id">BSB</span>
+          <span class="translation-name">Berean Standard Bible (66 books)</span>
+        </div>
+        <div class="translation">
           <span class="translation-id">WLC</span>
-          <span class="translation-name">Westminster Leningrad Codex (Hebrew)</span>
+          <span class="translation-name">Westminster Leningrad Codex (Hebrew OT)</span>
+        </div>
+        <div class="translation">
+          <span class="translation-id">TCGNT</span>
+          <span class="translation-name">Text-Critical Greek NT</span>
+        </div>
+        <div class="translation">
+          <span class="translation-id">SBLGNT</span>
+          <span class="translation-name">SBL Greek NT</span>
         </div>
       </div>
       <p style="margin-top: 1rem; color: var(--text-secondary); font-size: 0.9rem;">
-        Verse data provided by the <a href="https://github.com/tuxr/bible-api" style="color: var(--accent-blue);">Bible API</a>,
-        sourced from <a href="https://ebible.org" style="color: var(--accent-blue);">eBible.org</a>.
+        Powered privately by <a href="https://github.com/tuxr/bible-api" style="color: var(--accent-blue);">Bible API</a>
+        over Cloudflare Service Bindings, with texts from <a href="https://ebible.org" style="color: var(--accent-blue);">eBible.org</a>,
+        <a href="https://berean.bible" style="color: var(--accent-blue);">Berean Bible</a>, and STEPBible lexicons.
       </p>
     </section>
 
     <section>
       <h2>Deploy Your Own</h2>
       <p style="margin-bottom: 1rem;">
-        This MCP server is open source under the MIT License. Deploy your own instance on Cloudflare Workers (free tier available).
-      </p>
-      <p style="margin-bottom: 1rem;">
-        The server can connect to the hosted <a href="https://github.com/tuxr/bible-api" style="color: var(--accent-blue);">Bible API</a>,
-        or you can deploy your own API instance for a fully self-hosted solution.
+        This MCP server is open source under the MIT License. Deploy your own pair of Workers on Cloudflare Workers
+        (<a href="https://github.com/tuxr/bible-api" style="color: var(--accent-blue);">Bible API</a> + Bible MCP)
+        connected via a private Cloudflare Service Binding.
       </p>
       <a class="github-link" href="https://github.com/tuxr/bible-mcp" target="_blank">
         <svg height="20" width="20" viewBox="0 0 16 16" fill="currentColor">

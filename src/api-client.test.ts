@@ -996,5 +996,138 @@ describe("createFetchApi", () => {
 
     assert.deepEqual(result, { error: "Failed to read API response" });
   });
+});
 
+describe("URL normalization, isolate LRU cache, and lexicon error context", () => {
+  it("strips trailing slashes from BIBLE_API_URL", async () => {
+    const urls: string[] = [];
+    const fetchApi = createTestFetchApi(
+      async (input) => {
+        urls.push(String(input));
+        return mockResponse({
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          body: '{"ok":true}',
+        });
+      },
+      {},
+      { BIBLE_API_URL: "https://api.example.com///" }
+    );
+
+    await fetchApi("/verses/John%203:16");
+    assert.deepEqual(urls, ["https://api.example.com/v1/verses/John%203:16"]);
+  });
+
+  it("caches metadata and immutable content hits per isolate, evicts LRU, and never caches /random or errors", async () => {
+    let calls = 0;
+    let clock = 1_000;
+    let shouldFailLexicon = true;
+
+    const fetchApi = createFetchApi(
+      {},
+      async (input) => {
+        calls++;
+        const url = String(input);
+        if (url.includes("/lexicon/G99999") && shouldFailLexicon) {
+          return mockResponse({
+            ok: false,
+            status: 404,
+            statusText: "Not Found",
+            body: '{"error":"not found"}',
+          });
+        }
+        return mockResponse({
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          body: JSON.stringify({ url, call: calls }),
+        });
+      },
+      {
+        maxRateLimitRetries: 0,
+        enableCache: true,
+        cacheLimits: { metadata: 4, content: 2, search: 2, searchTtlMs: 5_000 },
+        now: () => clock,
+      }
+    );
+
+    // Metadata hit
+    const t1 = await fetchApi<{ call: number }>("/translations");
+    const t2 = await fetchApi<{ call: number }>("/translations");
+    assert.deepEqual(t1, t2);
+    assert.equal(calls, 1);
+
+    // Content LRU (max 2): fill A, B; touch A so B is oldest; add C -> B evicted, A stays cached
+    await fetchApi("/verses/John%203:16");
+    await fetchApi("/verses/Genesis%201:1");
+    await fetchApi("/verses/John%203:16"); // cache hit, refreshes A
+    assert.equal(calls, 3);
+    await fetchApi("/verses/Psalm%2023:1"); // evicts Genesis 1:1
+    assert.equal(calls, 4);
+    await fetchApi("/verses/John%203:16"); // still cached
+    assert.equal(calls, 4);
+    await fetchApi("/verses/Genesis%201:1"); // refetched
+    assert.equal(calls, 5);
+
+    // Search TTL expiry
+    await fetchApi("/search?q=love");
+    await fetchApi("/search?q=love"); // hit
+    assert.equal(calls, 6);
+    clock += 5_001;
+    await fetchApi("/search?q=love"); // expired -> refetch
+    assert.equal(calls, 7);
+
+    // /random is never cached
+    await fetchApi("/random");
+    await fetchApi("/random");
+    assert.equal(calls, 9);
+
+    // Errors are never cached
+    const errRes = await fetchApi("/lexicon/G99999");
+    assert.equal(isApiError(errRes), true);
+    shouldFailLexicon = false;
+    const okRes = await fetchApi<{ call: number }>("/lexicon/G99999");
+    assert.equal(isApiError(okRes), false);
+    assert.equal(calls, 11);
+  });
+
+  it("coalesces concurrent in-flight requests for the same cacheable path", async () => {
+    let calls = 0;
+    const fetchApi = createFetchApi(
+      {},
+      async () => {
+        calls++;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        return mockResponse({
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          body: '{"deduped":true}',
+        });
+      },
+      { maxRateLimitRetries: 0, enableCache: true }
+    );
+
+    const [a, b, c] = await Promise.all([
+      fetchApi("/translations"),
+      fetchApi("/translations"),
+      fetchApi("/translations"),
+    ]);
+    assert.deepEqual(a, { deduped: true });
+    assert.deepEqual(b, { deduped: true });
+    assert.deepEqual(c, { deduped: true });
+    assert.equal(calls, 1);
+  });
+
+  it("contextualizes lexicon not-found and unavailable errors", () => {
+    assert.deepEqual(
+      formatApiError({ error: GENERIC_NOT_FOUND }, { lexiconId: "G99999" }),
+      { error: "Could not find lexicon entry: G99999" }
+    );
+    assert.deepEqual(
+      formatApiError({ error: GENERIC_UNAVAILABLE }, { lexiconId: "G25" }),
+      { error: `Unable to look up lexicon entry "G25". ${GENERIC_UNAVAILABLE}` }
+    );
+  });
 });

@@ -1,8 +1,8 @@
 import { createMcpHandler } from "agents/mcp";
-import { env } from "cloudflare:workers";
 import {
   createFetchApi,
   type BibleApiEnv,
+  type FetchApi,
 } from "./api-client.js";
 import { createServer } from "./mcp-server.js";
 
@@ -22,30 +22,44 @@ const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"
 </svg>`;
 
 // =============================================================================
-// Server Info JSON (returned at root)
+// Server Info JSON (pre-serialized once per isolate for GET /)
 // =============================================================================
-const SERVER_INFO = {
+export const SERVER_INFO = {
   name: "Bible MCP",
-  version: "2.1.0",
-  description: "MCP server for Bible verse lookup and search",
+  version: "2.2.0",
+  description:
+    "MCP server for Bible verse lookup, chapter reading, full-text search, translation comparison, and Greek/Hebrew lexicon study",
   documentation: "https://tuxr.github.io/bible-mcp",
   mcp_endpoint: "/mcp",
   tools: [
     "read_bible",
     "get_verse",
     "get_chapter",
+    "compare_translations",
     "search_bible",
+    "lookup_lexicon",
     "get_random_verse",
     "list_books",
     "list_translations",
   ],
   prompts: ["daily-verse", "study-passage", "topical-search"],
-};
+} as const;
+
+const SERVER_INFO_JSON = JSON.stringify(SERVER_INFO, null, 2);
 
 // =============================================================================
-// API Client - Uses Service Binding (same account) or Public API (cross-account)
+// Per-env API Client cache (preserves isolate LRU cache without module-level env capture)
 // =============================================================================
-const fetchApi = createFetchApi(env as unknown as BibleApiEnv);
+const fetchApiByEnv = new WeakMap<BibleApiEnv, FetchApi>();
+
+function getFetchApi(env: BibleApiEnv): FetchApi {
+  let cached = fetchApiByEnv.get(env);
+  if (!cached) {
+    cached = createFetchApi(env);
+    fetchApiByEnv.set(env, cached);
+  }
+  return cached;
+}
 
 // =============================================================================
 // Export Handler
@@ -67,7 +81,7 @@ export default {
 
     // Server info at root
     if (path === "/" || path === "") {
-      return new Response(JSON.stringify(SERVER_INFO, null, 2), {
+      return new Response(SERVER_INFO_JSON, {
         headers: {
           "Content-Type": "application/json",
           "Cache-Control": "public, max-age=3600",
@@ -75,9 +89,9 @@ export default {
       });
     }
 
-    // MCP protocol handler - new server instance per request
+    // MCP protocol handler - new server instance per request, shared per-env isolate API cache
     if (path === "/mcp" || path.startsWith("/mcp/")) {
-      const server = createServer(fetchApi);
+      const server = createServer(getFetchApi(env));
       const mcpHandler = createMcpHandler(server);
       return mcpHandler(request, env, ctx);
     }
@@ -94,4 +108,3 @@ export default {
     });
   },
 };
-

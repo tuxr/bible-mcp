@@ -1,62 +1,73 @@
 # Bible MCP Server
 
-A public MCP (Model Context Protocol) server that provides Bible verse lookup and search capabilities, powered by a custom Bible API hosted on Cloudflare Workers with D1.
+A public MCP (Model Context Protocol) server for Bible verse lookup, chapter reading, full-text search, side-by-side translation comparison, and Greek/Hebrew lexicon word study — powered by [Bible API](https://github.com/tuxr/bible-api) on Cloudflare Workers + D1.
 
-**Documentation:** https://tuxr.github.io/bible-mcp
+**Documentation:** https://tuxr.github.io/bible-mcp  
 **MCP Endpoint:** `https://bible-mcp.dws-cloud.com/mcp`
 
 ## Features
 
-- 📖 **Get Verse** - Retrieve any verse, range, or chapter
-- 🔍 **Search Bible** - Full-text search with book/testament filters
-- 📚 **List Books** - Browse all 86 books including Apocrypha
-- 🌍 **Multiple Translations** - WEB, KJV, WLC Hebrew, and more
-- 🎲 **Random Verse** - With optional book/testament filters
+- 📖 **Get Verse & Interactive Reader** — Retrieve single verses, ranges, chapters, or comma-separated references with context inheritance (plus an interactive MCP App reader UI)
+- ⚖️ **Compare Translations** — Compare the same verse or passage across 2–6 editions in parallel in a single call
+- 🔍 **Search Bible** — Full-text search across ~144,500 verses with book/testament (`OT`, `NT`, `AP`, `OT,NT`) filters and automatic Hebrew/Greek diacritic folding
+- 📘 **Greek & Hebrew Word Study** — Optional per-word Strong's tagging, lemmas, morphology, and glosses on `get_chapter`, plus single & batch `lookup_lexicon`
+- 📚 **List Books & Translations** — Browse all 86 books (OT + NT + Apocrypha) and all 6 editions
+- 🎲 **Random Verse** — With optional book/testament filters
 
 ## Available Tools
 
 | Tool | Description |
 |------|-------------|
-| `get_verse` | Fetch verses by reference (e.g., "John 3:16", "Psalm 23", "Romans 8:28-39", "Romans 14:14, 22-23") |
-| `get_chapter` | Get a full chapter with navigation hints for sequential reading |
-| `search_bible` | Search for words/phrases with book and testament filters |
+| `read_bible` | Interactive MCP App reader with book/chapter browser, red-letter Jesus segments, RTL Hebrew support, and translation toggle |
+| `get_verse` | Fetch verses by reference (e.g., `"John 3:16"`, `"Romans 8:28-39"`, `"Romans 14:14, 22-23"`) |
+| `get_chapter` | Get a full chapter with prev/next navigation hints and optional `include_words=true` word-study tagging |
+| `compare_translations` | Compare a passage across 2–6 translations in parallel (default: `bsb`, `web`, `kjv`) |
+| `search_bible` | Full-text search with `book`, `testament` (`OT`, `NT`, `AP`, `OT,NT`), `limit`, and `offset` |
+| `lookup_lexicon` | Look up Greek (`G*`) or Hebrew (`H*`) Strong's lexicon entries by single `id` or batch `ids` |
 | `list_books` | List Bible books with chapter counts, filterable by testament |
-| `list_translations` | Show available translations |
+| `list_translations` | Show all available translations |
 | `get_random_verse` | Get a random verse, optionally filtered by book or testament |
 
 ## Supported Translations
 
-- `web` - World English Bible (default)
-- `kjv` - King James Version
-- `wlc` - Westminster Leningrad Codex (Hebrew Old Testament)
+- `web` — World English Bible (default, OT + NT + Apocrypha)
+- `kjv` — King James Version (OT + NT + Apocrypha)
+- `bsb` — Berean Standard Bible (66-book canon)
+- `wlc` — Westminster Leningrad Codex (Hebrew Old Testament, word-study tagged)
+- `tcgnt` — Text-Critical Greek New Testament (Greek NT, word-study tagged)
+- `sblgnt` — SBL Greek New Testament (Greek NT, word-study tagged)
 
-Use `list_translations` to see all available translations.
+Use `list_translations` to inspect the live catalogue.
 
 ## Development
 
 ### Prerequisites
 
-- Node.js 18+
-- A Cloudflare account (for deployment)
+- Node.js 22+
+- A local or self-hosted [Bible API](https://github.com/tuxr/bible-api) instance (production `bible-api` is private / Service-Binding-only)
 
 ### Setup
 
 ```bash
-npm install
-npm run dev
+npm ci
+# In another terminal, start bible-api locally on http://localhost:8787
+npm run dev:local
 ```
 
-Your MCP server will be running at `http://localhost:8787/mcp`
+Your MCP server will be running at `http://localhost:8787/mcp` (or the port Wrangler prints if `bible-api` is on `8787`).
 
-### Testing with MCP Inspector
+### Testing & Coverage
 
 ```bash
-npm run inspect
+npm run typecheck      # Type-check production + test configs
+npm test               # Run unit & MCP integration tests
+npm run test:coverage  # Run tests with Node v8 coverage report
+npm run inspect        # Open MCP Inspector
 ```
 
-Then enter `http://localhost:8787/mcp` in the inspector.
-
 ## Deployment
+
+Merging to `main` deploys automatically via Cloudflare Workers Builds (with `workers_dev = false` and `preview_urls = true`). For manual or self-hosted deploys:
 
 ```bash
 npm run deploy
@@ -64,13 +75,13 @@ npm run deploy
 
 ## Connecting to Claude.ai
 
-1. Go to Claude.ai Settings → Connectors
+1. Go to **Claude.ai Settings → Connectors**
 2. Add the MCP server URL: `https://bible-mcp.dws-cloud.com/mcp`
-3. The Bible tools will now be available in your conversations
+3. All 9 Bible tools and 3 prompts will be available in your conversations
 
 ## Cursor / Agent Plugin
 
-This repository is an [Agent Plugin](https://agent-plugins.org/) (`plugin.json` + `mcp.json` + `skills/`). It does **not** start a local MCP process or wrap the REST API. Cursor loads the skill and connects to the **hosted** Streamable HTTP endpoint:
+This repository is an [Agent Plugin](https://agent-plugins.org/) (`plugin.json` + `mcp.json` + `skills/`). It does **not** start a local MCP process or wrap a REST API. Cursor loads the skill and connects to the **hosted** Streamable HTTP endpoint:
 
 `https://bible-mcp.dws-cloud.com/mcp`
 
@@ -92,53 +103,47 @@ On Teams/Enterprise, local plugin imports may need to be enabled by an admin.
 
 ## Example Usage
 
-Once connected, you can ask Claude things like:
+Once connected, you can ask your AI assistant things like:
 
-- "Look up John 3:16"
+- "Compare John 3:16 across BSB, WEB, KJV, and SBLGNT"
 - "Read Romans 14:14, 22-23" (comma-separated with context inheritance)
-- "Search the Bible for 'faith' in the New Testament"
-- "Show me a random Psalm"
-- "List the books of the Apocrypha"
-- "Get Romans 8:28-39 in KJV"
+- "Look up Strong's G25 (agapaō) and H7225 (reshit) in the lexicon"
+- "Get John 3 in SBLGNT with word-study tagging"
+- "Search the 66-book Bible (OT,NT) for 'faith'"
 - "Read Genesis 1:1 in WLC Hebrew"
 
 ## Architecture
 
 ```mermaid
 graph LR
-    Client([Claude.ai]) -->|MCP Protocol| MCP[MCP Worker]
-    MCP -->|HTTPS or Service Binding| API[Bible API]
-    API -->|SQL| D1[(D1 Database)]
+    Client([AI Client]) -->|Streamable HTTP MCP| MCP[Bible MCP Worker]
+    MCP -->|Service Binding + Isolate LRU Cache| API[Bible API Worker]
+    API -->|D1 Read Replication| D1[(D1 SQLite + FTS5)]
 ```
 
-- **MCP Server:** Cloudflare Worker with MCP protocol handler
-- **Bible API:** REST API providing verse data ([GitHub](https://github.com/tuxr/bible-api))
-- **Database:** Cloudflare D1 with 74,000+ verses
-- **Search:** Full-text search via FTS5 index
+- **MCP Server:** Cloudflare Worker (`agents` + `@modelcontextprotocol/sdk`) with bounded in-isolate LRU caching & in-flight request deduplication
+- **Bible API:** Private Cloudflare Worker ([GitHub](https://github.com/tuxr/bible-api)) bound over Cloudflare Service Bindings
+- **Database:** Cloudflare D1 (~144,500 verses, Strong's lexicons, keyed contentless FTS5 `verses_search`)
 
 ### API Connection Options
 
-The MCP server can connect to the Bible API in two ways:
-
 | Option | Use Case | Configuration |
 |--------|----------|---------------|
-| **Public API** | Use the hosted API, or deploy to a different Cloudflare account | Set `BIBLE_API_URL` in wrangler.toml |
-| **Service Binding** | Both workers in the same Cloudflare account (faster) | Configure `[[services]]` in wrangler.toml |
+| **Service Binding (recommended)** | Both workers in the same Cloudflare account (private, zero public HTTP) | Configure `[[services]]` in `wrangler.toml` |
+| **Self-hosted HTTP API** | Cross-account or local dev (`bible-api` running locally) | Set `BIBLE_API_URL` in `wrangler.toml` |
 
-**Using the public API (default):**
-```toml
-[vars]
-BIBLE_API_URL = "https://bible-api.dws-cloud.com"
-```
-
-**Using a service binding (same account):**
+**Using a Service Binding (default in `wrangler.toml`):**
 ```toml
 [[services]]
 binding = "BIBLE_API"
-service = "your-bible-api-worker-name"  # Your worker's name
+service = "bible-api"  # Your Bible API worker name
 ```
 
-> **Note:** The `binding` must be `BIBLE_API` (this matches the code). The `service` is whatever you named your Bible API worker when you deployed it.
+**Using a self-hosted HTTP API:**
+```toml
+[vars]
+BIBLE_API_URL = "https://your-bible-api.example.com"
+```
 
 ## License
 

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { createServer, TRANSLATION_DESCRIPTION } from "./mcp-server.ts";
+import { createServer, isChapterReference, TRANSLATION_DESCRIPTION } from "./mcp-server.ts";
 import {
   createRouteMockFetchApi,
   createTestFetchApi,
@@ -182,6 +182,16 @@ describe("MCP tool handlers (integration)", () => {
     {
       tool: "list_translations",
       args: {},
+      expected: expectedMcpError,
+    },
+    {
+      tool: "compare_translations",
+      args: { reference: "John 3:16", translations: ["bsb", "web"] },
+      expected: expectedMcpError,
+    },
+    {
+      tool: "lookup_lexicon",
+      args: { id: "G25" },
       expected: expectedMcpError,
     },
     {
@@ -588,7 +598,11 @@ describe("MCP translation support", () => {
         const translation = path.includes("translation=tcgnt") ? "tcgnt" : "web";
         return {
           ...MOCK_WEB_VERSE_RESPONSE,
-          translation: { id: translation, name: translation.toUpperCase(), language: "en" },
+          translation: {
+            id: translation,
+            name: translation.toUpperCase(),
+            language: translation === "tcgnt" ? "grc" : "en",
+          },
           verses: [{ ...MOCK_WEB_VERSE_RESPONSE.verses[0], text: jesusText, segments }],
           text: jesusText,
         };
@@ -671,5 +685,303 @@ describe("MCP translation support", () => {
     assert.ok(chapterPath?.includes("segments=1"));
     assert.ok(requestedPaths.filter((path) => /^(\/search\?|\/random)/.test(path))
       .every((path) => !path.includes("segments=")));
+  });
+});
+
+describe("isChapterReference", () => {
+  it("recognizes single chapter references and rejects verse, comma-list, and invalid inputs", () => {
+    assert.deepEqual(isChapterReference("Genesis 1"), { isChapter: true, book: "Genesis", chapter: 1 });
+    assert.deepEqual(isChapterReference("1 John 3"), { isChapter: true, book: "1 John", chapter: 3 });
+    assert.deepEqual(isChapterReference("  Psalm 23  "), { isChapter: true, book: "Psalm", chapter: 23 });
+    assert.deepEqual(isChapterReference("Psalm 23, 24"), { isChapter: false });
+    assert.deepEqual(isChapterReference("Romans 14:14, 22-23"), { isChapter: false });
+    assert.deepEqual(isChapterReference("John 3:16"), { isChapter: false });
+    assert.deepEqual(isChapterReference("Genesis 0"), { isChapter: false });
+    assert.deepEqual(isChapterReference("Genesis"), { isChapter: false });
+  });
+
+  it("routes comma-separated chapter lists in read_bible through /verses instead of /chapters", async () => {
+    const { fetchApi, requestedPaths } = createRouteMockFetchApi((path) => {
+      if (path.startsWith("/verses/")) return MOCK_WEB_VERSE_RESPONSE;
+      return "NOT_FOUND";
+    });
+    const result = await callMcpTool(createServer(fetchApi), "read_bible", {
+      reference: "Psalm 23, 24",
+    });
+    assert.equal(result.isError, undefined);
+    assert.ok(requestedPaths.some((p) => p.startsWith("/verses/")));
+    assert.ok(!requestedPaths.some((p) => p.startsWith("/chapters/")));
+  });
+});
+
+describe("MCP tool annotations, new tools, prompts, and resources", () => {
+  it("publishes accurate readOnly/idempotent/destructive/openWorld annotations on all tools", async () => {
+    const server = createBibleDataServer();
+    const { tools } = await withMcpClient(server, (client) => client.listTools());
+    assert.equal(tools.length, 9);
+
+    for (const tool of tools) {
+      assert.ok(tool.annotations, `expected annotations on ${tool.name}`);
+      assert.equal(tool.annotations.readOnlyHint, true, `${tool.name} readOnlyHint`);
+      assert.equal(tool.annotations.destructiveHint, false, `${tool.name} destructiveHint`);
+      assert.equal(tool.annotations.openWorldHint, false, `${tool.name} openWorldHint`);
+      assert.equal(
+        tool.annotations.idempotentHint,
+        tool.name !== "get_random_verse",
+        `${tool.name} idempotentHint`
+      );
+    }
+  });
+
+  it("compare_translations fetches translations in parallel and reports partial availability cleanly", async () => {
+    const { fetchApi, requestedPaths } = createRouteMockFetchApi((path) => {
+      if (path.startsWith("/verses/") && path.includes("translation=bsb")) {
+        return {
+          ...MOCK_WEB_VERSE_RESPONSE,
+          translation: { id: "bsb", name: "Berean Standard Bible", language: "en" },
+          text: "For God so loved the world that He gave His one and only Son.",
+        };
+      }
+      if (path.startsWith("/verses/") && path.includes("translation=kjv")) {
+        return MOCK_KJV_VERSE_RESPONSE;
+      }
+      if (path.startsWith("/verses/") && path.includes("translation=wlc")) {
+        return "NOT_FOUND";
+      }
+      return "NOT_FOUND";
+    });
+
+    const result = await callMcpTool(createServer(fetchApi), "compare_translations", {
+      reference: "John 3:16",
+      translations: ["BSB", "kjv", "wlc"],
+    });
+    assert.equal(result.isError, undefined);
+    const text = (result.content as Array<{ type: string; text: string }>)[0].text;
+    assert.match(text, /John 3:16 — Translation Comparison/);
+    assert.match(text, /BSB \(Berean Standard Bible\)/);
+    assert.match(text, /KJV \(King James Version\)/);
+    assert.match(text, /WLC: Unavailable/);
+    assert.equal(requestedPaths.length, 3);
+  });
+
+  it("compare_translations rejects duplicate-only lists and errors when all translations fail", async () => {
+    const { fetchApi } = createRouteMockFetchApi(() => "NOT_FOUND");
+    const dup = await callMcpTool(createServer(fetchApi), "compare_translations", {
+      reference: "John 3:16",
+      translations: ["web", "WEB"],
+    });
+    assert.equal(dup.isError, true);
+
+    const allFail = await callMcpTool(createServer(fetchApi), "compare_translations", {
+      reference: "Hezekiah 1:1",
+      translations: ["web", "kjv"],
+    });
+    assert.equal(allFail.isError, true);
+  });
+
+  it("lookup_lexicon supports single ID, batch IDs with missing entries, and validation errors", async () => {
+    const g25 = {
+      strong: "G25",
+      lemma: "ἀγαπάω",
+      language: "grc",
+      transliteration: "agapaō",
+      pronunciation: "ag-ap-AH-o",
+      partOfSpeech: "verb",
+      gloss: "to love",
+      definition: "to love (in a social or moral sense)",
+      occurrences: 142,
+      attribution: [{ name: "STEPBible TBESG" }],
+    };
+    const h7225 = {
+      strong: "H7225",
+      lemma: "רֵאשִׁית",
+      language: "he",
+      transliteration: "reshit",
+      partOfSpeech: "noun",
+      gloss: "first",
+      definition: "the first, in place, time, order or rank",
+      occurrences: 51,
+    };
+
+    const { fetchApi, requestedPaths } = createRouteMockFetchApi((path) => {
+      if (path === "/lexicon/G25") return g25;
+      if (path.startsWith("/lexicon?ids=")) {
+        return {
+          entries: { G25: g25, H7225: h7225 },
+          attribution: [{ name: "STEPBible Lexicons" }],
+        };
+      }
+      return "NOT_FOUND";
+    });
+
+    const single = await callMcpTool(createServer(fetchApi), "lookup_lexicon", { id: "g25" });
+    assert.equal(single.isError, undefined);
+    const singleText = (single.content as Array<{ type: string; text: string }>)[0].text;
+    assert.match(singleText, /G25 — ἀγαπάω \(agapaō\)/);
+    assert.match(singleText, /Gloss: to love/);
+    assert.match(singleText, /Sources: STEPBible TBESG/);
+
+    const batch = await callMcpTool(createServer(fetchApi), "lookup_lexicon", {
+      ids: ["G25", "H7225", "G99999"],
+    });
+    assert.equal(batch.isError, undefined);
+    const batchText = (batch.content as Array<{ type: string; text: string }>)[0].text;
+    assert.match(batchText, /G25 — ἀγαπάω/);
+    assert.match(batchText, /H7225 — רֵאשִׁית/);
+    assert.match(batchText, /Not found: G99999/);
+    assert.ok(requestedPaths.some((p) => p === "/lexicon?ids=G25%2CH7225%2CG99999"));
+
+    const empty = await callMcpTool(createServer(fetchApi), "lookup_lexicon", {});
+    assert.equal(empty.isError, true);
+
+    const missing = await callMcpTool(createServer(fetchApi), "lookup_lexicon", { id: "G99999" });
+    assert.equal(missing.isError, true);
+    assert.match(
+      (missing.content as Array<{ type: string; text: string }>)[0].text,
+      /Could not find lexicon entry: G99999/
+    );
+  });
+
+  it("get_chapter forwards words=1 when include_words is true and renders cross-testament navigation", async () => {
+    const { fetchApi, requestedPaths } = createRouteMockFetchApi((path) => {
+      if (path.startsWith("/chapters/")) {
+        return {
+          book: { id: "MAT", name: "Matthew", testament: "NT" as const },
+          chapter: 1,
+          translation: { id: "sblgnt", name: "SBL Greek New Testament", language: "grc" },
+          verses: [
+            {
+              verse: 1,
+              text: "Βίβλος γενέσεως",
+              words: [
+                {
+                  surface: "Βίβλος",
+                  lemma: "βίβλος",
+                  strong: "G976",
+                  morph: "N-NSF",
+                  gloss: "book",
+                },
+              ],
+            },
+          ],
+          verse_count: 1,
+          lexicon: {
+            G976: {
+              strong: "G976",
+              lemma: "βίβλος",
+              language: "grc",
+              transliteration: "biblos",
+              gloss: "book, scroll",
+            },
+          },
+          navigation: {
+            previous: { book: "Malachi", chapter: 4, testament: "OT" as const },
+            next: { book: "Matthew", chapter: 2, testament: "NT" as const },
+          },
+        };
+      }
+      return "NOT_FOUND";
+    });
+
+    const result = await callMcpTool(createServer(fetchApi), "get_chapter", {
+      book: "Matthew",
+      chapter: 1,
+      translation: "sblgnt",
+      include_words: true,
+    });
+    assert.equal(result.isError, undefined);
+    const text = (result.content as Array<{ type: string; text: string }>)[0].text;
+    assert.ok(requestedPaths.some((p) => p.includes("words=1")));
+    assert.match(text, /Βίβλος \[βίβλος, G976, N-NSF\] "book"/);
+    assert.match(text, /G976 βίβλος \(biblos\) — book, scroll/);
+    assert.match(text, /← Malachi 4 \[OT\] \| Matthew 2 →/);
+  });
+
+  it("search_bible supports OT,NT canonical filter and displays total_capped notice", async () => {
+    const { fetchApi, requestedPaths } = createRouteMockFetchApi((path) => {
+      if (path.startsWith("/search?")) {
+        return {
+          query: "lord",
+          translation: "web",
+          total: 1000,
+          total_capped: true,
+          results: [
+            {
+              reference: "Genesis 2:4",
+              book: "GEN",
+              book_name: "Genesis",
+              chapter: 2,
+              verse: 4,
+              text: "Yahweh God made earth and heavens.",
+            },
+          ],
+        };
+      }
+      return "NOT_FOUND";
+    });
+
+    const result = await callMcpTool(createServer(fetchApi), "search_bible", {
+      query: "lord",
+      testament: "ot, nt",
+    });
+    assert.equal(result.isError, undefined);
+    const text = (result.content as Array<{ type: string; text: string }>)[0].text;
+    assert.match(text, /Found: 1000\+ results \(capped at 1000; showing 1\)/);
+    assert.ok(requestedPaths.some((p) => p.includes("testament=OT%2CNT")));
+  });
+
+  it("list_books groups by testament and omits query param for ALL", async () => {
+    const { fetchApi, requestedPaths } = createRouteMockFetchApi((path) => {
+      if (path.startsWith("/books")) {
+        return [
+          { id: "GEN", name: "Genesis", testament: "OT", chapters: 50, aliases: [] },
+          { id: "JHN", name: "John", testament: "NT", chapters: 21, aliases: [] },
+        ];
+      }
+      return "NOT_FOUND";
+    });
+
+    const allRes = await callMcpTool(createServer(fetchApi), "list_books", { testament: "all" });
+    assert.equal(allRes.isError, undefined);
+    const text = (allRes.content as Array<{ type: string; text: string }>)[0].text;
+    assert.match(text, /OLD TESTAMENT/);
+    assert.match(text, /NEW TESTAMENT/);
+    assert.ok(requestedPaths.includes("/books"));
+  });
+
+  it("renders all three MCP prompts and serves the Bible Reader UI resource", async () => {
+    const server = createBibleDataServer();
+    await withMcpClient(server, async (client) => {
+      const daily = await client.getPrompt({
+        name: "daily-verse",
+        arguments: { testament: "nt", translation: "bsb" },
+      });
+      assert.match(
+        (daily.messages[0].content as { text: string }).text,
+        /from the New Testament in BSB/
+      );
+
+      const study = await client.getPrompt({
+        name: "study-passage",
+        arguments: { reference: "Romans 8:28-39", translation: "sblgnt" },
+      });
+      assert.match(
+        (study.messages[0].content as { text: string }).text,
+        /study Romans 8:28-39 in SBLGNT/
+      );
+
+      const topical = await client.getPrompt({
+        name: "topical-search",
+        arguments: { topic: "grace", testament: "ot", translation: "wlc" },
+      });
+      assert.match(
+        (topical.messages[0].content as { text: string }).text,
+        /about "grace" in the Old Testament using the WLC translation/
+      );
+
+      const resource = await client.readResource({ uri: "ui://bible/reader.html" });
+      assert.equal(resource.contents.length, 1);
+      assert.match((resource.contents[0] as { text: string }).text, /<!DOCTYPE html>/i);
+    });
   });
 });

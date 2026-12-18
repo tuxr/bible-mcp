@@ -1,12 +1,17 @@
 # Cloudflare Workers configuration for Bible MCP Server
 name = "bible-mcp"
 main = "src/index.ts"
-compatibility_date = "2025-01-28"
+compatibility_date = "2026-04-15"
 compatibility_flags = ["nodejs_compat"]
+upload_source_maps = true
 
 # Disable public workers.dev subdomain so traffic routes through custom domain / WAF; keep previews enabled
 workers_dev = false
 preview_urls = true
+
+# Bound per-request CPU so pathological input or upstream issues cannot burn quota
+[limits]
+cpu_ms = 250
 
 # Enable observability for logs and analytics in Cloudflare dashboard
 [observability]
@@ -27,26 +32,24 @@ custom_domain = true
 # =============================================================================
 # Choose ONE of the following options:
 #
-# OPTION 1: Service Binding (same Cloudflare account - faster, no public HTTP)
-# Use this if you're hosting both MCP and Bible API workers in your account.
-# The binding name (BIBLE_API) must match the code, but "service" is YOUR worker name.
+# OPTION 1: Service Binding (same Cloudflare account - private, zero-hop, no public HTTP)
+# Production `bible-api` runs privately with no public hostname; bind directly to it here.
+# The binding name (BIBLE_API) must match the code, while "service" is YOUR worker name.
 [[services]]
 binding = "BIBLE_API"
 service = "bible-api"  # Change this to your Bible API worker name
 
-# OPTION 2: Public API (cross-account or using hosted API)
+# OPTION 2: Self-hosted HTTP API (cross-account or standalone bible-api deployment)
 # Comment out the [[services]] block above and uncomment this:
 # [vars]
-# BIBLE_API_URL = "https://bible-api.dws-cloud.com"  # Or your own API URL
+# BIBLE_API_URL = "https://your-bible-api.example.com"
 
 # =============================================================================
 # Local development environment
 # =============================================================================
-# Service bindings only resolve when the target `bible-api` worker is running
-# in the same Cloudflare account (or locally alongside this worker), so they
-# cannot connect from an isolated dev machine. This `dev` environment drops the
-# service binding and talks to the Bible API over HTTPS instead.
-#
-# Run it with `npm run dev:local` (or `wrangler dev --env dev`).
+# Production `bible-api` is Service-Binding-only (not exposed publicly).
+# For local development, start `bible-api` locally (`npm run dev` on port 8787)
+# and run `npm run dev:local` (or `wrangler dev --env dev`), or point
+# BIBLE_API_URL at your own self-hosted bible-api instance.
 [env.dev.vars]
-BIBLE_API_URL = "https://bible-api.dws-cloud.com"
+BIBLE_API_URL = "http://localhost:8787"

@@ -9,6 +9,13 @@ export interface BibleApiEnv {
   BIBLE_API_URL?: string;
 }
 
+export interface CacheLimits {
+  metadata?: number;
+  content?: number;
+  search?: number;
+  searchTtlMs?: number;
+}
+
 export interface FetchApiOptions {
   /** Max automatic retries after HTTP 429 (default 2 → 3 total attempts). */
   maxRateLimitRetries?: number;
@@ -18,12 +25,87 @@ export interface FetchApiOptions {
   maxRetryDelayMs?: number;
   /** Injectable sleep for tests; defaults to setTimeout-based delay. */
   sleep?: (ms: number) => Promise<void>;
+  /** Enable bounded in-isolate LRU caching for immutable/stable endpoints (default true). */
+  enableCache?: boolean;
+  /** Override cache sizes and TTLs (mainly for tests). */
+  cacheLimits?: CacheLimits;
+  /** Injectable clock for TTL tests; defaults to Date.now. */
+  now?: () => number;
 }
 
-export const DEFAULT_BIBLE_API_URL = "https://bible-api.dws-cloud.com";
+export const DEFAULT_BIBLE_API_URL = "http://localhost:8787";
 export const DEFAULT_MAX_RATE_LIMIT_RETRIES = 2;
 export const DEFAULT_RETRY_BASE_DELAY_MS = 500;
 export const DEFAULT_MAX_RETRY_DELAY_MS = 5000;
+export const DEFAULT_METADATA_CACHE_MAX = 16;
+export const DEFAULT_CONTENT_CACHE_MAX = 128;
+export const DEFAULT_SEARCH_CACHE_MAX = 64;
+export const DEFAULT_SEARCH_CACHE_TTL_MS = 300_000;
+
+interface CacheEntry {
+  value: unknown;
+  expiresAt: number | null;
+}
+
+type CacheBucket = "metadata" | "content" | "search";
+
+class BoundedLruCache {
+  private readonly store = new Map<string, CacheEntry>();
+  private readonly maxEntries: number;
+  private readonly ttlMs: number | null;
+  private readonly now: () => number;
+
+  constructor(maxEntries: number, ttlMs: number | null, now: () => number) {
+    this.maxEntries = maxEntries;
+    this.ttlMs = ttlMs;
+    this.now = now;
+  }
+
+  get(key: string): unknown | undefined {
+    const entry = this.store.get(key);
+    if (!entry) return undefined;
+    if (entry.expiresAt !== null && this.now() >= entry.expiresAt) {
+      this.store.delete(key);
+      return undefined;
+    }
+    // Refresh recency (Map preserves insertion order)
+    this.store.delete(key);
+    this.store.set(key, entry);
+    return entry.value;
+  }
+
+  set(key: string, value: unknown): void {
+    if (this.maxEntries <= 0) return;
+    if (this.store.has(key)) {
+      this.store.delete(key);
+    } else if (this.store.size >= this.maxEntries) {
+      const oldestKey = this.store.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.store.delete(oldestKey);
+      }
+    }
+    const expiresAt = this.ttlMs === null ? null : this.now() + this.ttlMs;
+    this.store.set(key, { value, expiresAt });
+  }
+}
+
+export function classifyCacheBucket(path: string): CacheBucket | null {
+  if (path === "/translations" || path === "/books" || path.startsWith("/books?")) {
+    return "metadata";
+  }
+  if (
+    path.startsWith("/verses/") ||
+    path.startsWith("/chapters/") ||
+    path.startsWith("/lexicon")
+  ) {
+    return "content";
+  }
+  if (path.startsWith("/search?")) {
+    return "search";
+  }
+  // /random and unknown paths are never cached
+  return null;
+}
 
 export function isApiError(data: unknown): data is ApiError {
   return (
@@ -128,6 +210,7 @@ export interface ApiErrorContext {
   chapter?: number | string;
   query?: string;
   testament?: string;
+  lexiconId?: string;
 }
 
 const NOT_FOUND_MESSAGES = new Set([
@@ -140,6 +223,7 @@ const TESTAMENT_LABELS: Record<string, string> = {
   OT: "Old Testament",
   NT: "New Testament",
   AP: "Apocrypha",
+  "OT,NT": "Old and New Testaments",
 };
 
 function formatTestamentLabel(testament?: string): string | undefined {
@@ -177,7 +261,9 @@ export function formatApiError(data: ApiError, context?: ApiErrorContext): ApiEr
   const testamentLabel = formatTestamentLabel(context.testament);
 
   if (isNotFoundMessage(message)) {
-    if (context.reference) {
+    if (context.lexiconId) {
+      message = `Could not find lexicon entry: ${context.lexiconId}`;
+    } else if (context.reference) {
       message = `Could not find passage: ${context.reference}`;
     } else if (context.book !== undefined && context.chapter !== undefined) {
       message = `Could not find chapter: ${context.book} ${context.chapter}`;
@@ -192,6 +278,8 @@ export function formatApiError(data: ApiError, context?: ApiErrorContext): ApiEr
     }
   } else if (context.query) {
     message = `Search failed for "${context.query}": ${message}`;
+  } else if (context.lexiconId && isUnavailableMessage(message)) {
+    message = `Unable to look up lexicon entry "${context.lexiconId}". ${message}`;
   } else if (context.reference && isUnavailableMessage(message)) {
     message = `Unable to look up passage "${context.reference}". ${message}`;
   } else if (
@@ -283,8 +371,8 @@ async function fetchOnce<T>(
       // The URL host doesn't matter for service bindings - it's routed internally
       response = await env.BIBLE_API.fetch(`https://internal/v1${path}`);
     } else {
-      // Public API: standard HTTPS fetch (cross-account or local development)
-      const baseUrl = env.BIBLE_API_URL || DEFAULT_BIBLE_API_URL;
+      // Self-hosted HTTP API (cross-account or local development)
+      const baseUrl = (env.BIBLE_API_URL || DEFAULT_BIBLE_API_URL).replace(/\/+$/, "");
       response = await fetchImpl(`${baseUrl}/v1${path}`);
     }
   } catch {
@@ -376,8 +464,32 @@ export function createFetchApi(
   const sleep =
     options.sleep ??
     ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const enableCache = options.enableCache ?? true;
+  const now = options.now ?? Date.now;
 
-  return async function fetchApi<T>(path: string): Promise<T | ApiError> {
+  const caches: Record<CacheBucket, BoundedLruCache> | null = enableCache
+    ? {
+        metadata: new BoundedLruCache(
+          options.cacheLimits?.metadata ?? DEFAULT_METADATA_CACHE_MAX,
+          null,
+          now
+        ),
+        content: new BoundedLruCache(
+          options.cacheLimits?.content ?? DEFAULT_CONTENT_CACHE_MAX,
+          null,
+          now
+        ),
+        search: new BoundedLruCache(
+          options.cacheLimits?.search ?? DEFAULT_SEARCH_CACHE_MAX,
+          options.cacheLimits?.searchTtlMs ?? DEFAULT_SEARCH_CACHE_TTL_MS,
+          now
+        ),
+      }
+    : null;
+
+  const inFlight = new Map<string, Promise<unknown>>();
+
+  async function fetchWithRetries<T>(path: string): Promise<T | ApiError> {
     let lastRateLimitError: ApiError | undefined;
 
     for (let attempt = 0; attempt <= maxRateLimitRetries; attempt++) {
@@ -401,5 +513,37 @@ export function createFetchApi(
     }
 
     return lastRateLimitError!;
+  }
+
+  return async function fetchApi<T>(path: string): Promise<T | ApiError> {
+    const bucket = caches ? classifyCacheBucket(path) : null;
+    if (caches && bucket) {
+      const cached = caches[bucket].get(path);
+      if (cached !== undefined) {
+        return cached as T;
+      }
+      const pending = inFlight.get(path);
+      if (pending) {
+        return pending as Promise<T | ApiError>;
+      }
+    }
+
+    const promise = fetchWithRetries<T>(path).then((result) => {
+      if (caches && bucket && !isApiError(result)) {
+        caches[bucket].set(path, result);
+      }
+      return result;
+    });
+
+    if (caches && bucket) {
+      inFlight.set(path, promise);
+      try {
+        return await promise;
+      } finally {
+        inFlight.delete(path);
+      }
+    }
+
+    return promise;
   };
 }
