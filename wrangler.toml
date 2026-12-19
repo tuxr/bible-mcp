@@ -22,9 +22,9 @@ enabled = true
 head_sampling_rate = 0.1
 
 # Custom domain (configured via Cloudflare dashboard)
-# https://bible-mcp.dws-cloud.com/mcp
+# https://mcp.lucetbible.com/mcp
 [[routes]]
-pattern = "bible-mcp.dws-cloud.com"
+pattern = "mcp.lucetbible.com"
 custom_domain = true
 
 # =============================================================================

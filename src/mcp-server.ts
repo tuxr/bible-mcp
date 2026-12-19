@@ -420,7 +420,7 @@ function formatWordStudyLine(word: VerseWord): string {
 // =============================================================================
 export function createServer(fetchApi: FetchApi) {
   const server = new McpServer({
-    name: "Bible MCP",
+    name: "Lucet Bible MCP",
     version: SERVER_VERSION,
   });
 

@@ -1,7 +1,7 @@
 {
   "name": "bible-mcp",
   "version": "2.2.0",
-  "description": "A Bible MCP server with search, translation comparison, and word-study lexicon lookup, powered by Bible API on Cloudflare Workers + D1",
+  "description": "Lucet Bible MCP server with search, translation comparison, and word-study lexicon lookup, powered by Bible API on Cloudflare Workers + D1",
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",

@@ -1,9 +1,10 @@
-# Bible MCP Server
+# Lucet Bible MCP Server
 
-A public MCP (Model Context Protocol) server for Bible verse lookup, chapter reading, full-text search, side-by-side translation comparison, and Greek/Hebrew lexicon word study — powered by [Bible API](https://github.com/tuxr/bible-api) on Cloudflare Workers + D1.
+A public MCP (Model Context Protocol) server for Bible verse lookup, chapter reading, full-text search, side-by-side translation comparison, and Greek/Hebrew lexicon word study — part of [Lucet Bible](https://lucetbible.com) and powered by [Bible API](https://github.com/tuxr/bible-api) on Cloudflare Workers + D1.
 
+**Web App:** https://lucetbible.com  
 **Documentation:** https://tuxr.github.io/bible-mcp  
-**MCP Endpoint:** `https://bible-mcp.dws-cloud.com/mcp`
+**MCP Endpoint:** `https://mcp.lucetbible.com/mcp`
 
 ## Features
 
@@ -76,14 +77,14 @@ npm run deploy
 ## Connecting to Claude.ai
 
 1. Go to **Claude.ai Settings → Connectors**
-2. Add the MCP server URL: `https://bible-mcp.dws-cloud.com/mcp`
+2. Add the MCP server URL: `https://mcp.lucetbible.com/mcp`
 3. All 9 Bible tools and 3 prompts will be available in your conversations
 
 ## Cursor / Agent Plugin
 
 This repository is an [Agent Plugin](https://agent-plugins.org/) (`plugin.json` + `mcp.json` + `skills/`). It does **not** start a local MCP process or wrap a REST API. Cursor loads the skill and connects to the **hosted** Streamable HTTP endpoint:
 
-`https://bible-mcp.dws-cloud.com/mcp`
+`https://mcp.lucetbible.com/mcp`
 
 No API key is required.
 
