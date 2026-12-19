@@ -13,11 +13,13 @@ import {
   GENERIC_EMPTY_RESPONSE,
   GENERIC_INVALID_RESPONSE,
   GENERIC_NOT_FOUND,
+  GENERIC_TIMEOUT,
   GENERIC_UNREACHABLE,
   GENERIC_UNAVAILABLE,
   isApiError,
   isRateLimitError,
   parseRetryAfter,
+  shouldRetryRateLimit,
 } from "./api-client.ts";
 import { createTestFetchApi, mockResponse } from "./test-helpers.ts";
 
@@ -521,9 +523,8 @@ describe("createFetchApi rate-limit retries", () => {
     assert.deepEqual(result, { error: GENERIC_NOT_FOUND });
   });
 
-  it("uses exponential backoff when Retry-After is absent", async () => {
+  it("returns promptly without retrying when Retry-After is absent on 429", async () => {
     let callCount = 0;
-    const delays: number[] = [];
     const fetchApi = createFetchApi(
       {},
       async () => {
@@ -537,31 +538,76 @@ describe("createFetchApi rate-limit retries", () => {
       },
       {
         maxRateLimitRetries: 2,
-        retryBaseDelayMs: 100,
-        sleep: async (ms) => {
-          delays.push(ms);
+        sleep: async () => {
+          throw new Error("sleep should not be called without short Retry-After");
         },
       }
     );
 
-    await fetchApi("/test");
+    const result = await fetchApi("/test");
 
-    assert.equal(callCount, 3);
-    assert.deepEqual(delays, [100, 200]);
+    assert.equal(callCount, 1);
+    assert.deepEqual(result, {
+      error: "Rate limit exceeded. Please try again later.",
+      rateLimited: true,
+    });
   });
 
-  it("caps Retry-After delay at maxRetryDelayMs during retries", async () => {
-    const delays: number[] = [];
+  it("returns promptly without a retry storm when Retry-After exceeds 5s (e.g., 60s window)", async () => {
+    let callCount = 0;
     const fetchApi = createFetchApi(
       {},
-      async () =>
-        mockResponse({
+      async () => {
+        callCount++;
+        return mockResponse({
           ok: false,
           status: 429,
           statusText: "Too Many Requests",
-          body: "",
-          headers: { "Retry-After": "120" },
-        }),
+          body: '{"error":"Rate limit exceeded"}',
+          headers: { "Retry-After": "60" },
+        });
+      },
+      {
+        maxRateLimitRetries: 2,
+        sleep: async () => {
+          throw new Error("sleep should not be called for 60s Retry-After");
+        },
+      }
+    );
+
+    const result = await fetchApi("/search?q=love");
+
+    assert.equal(callCount, 1);
+    assert.deepEqual(result, {
+      error: "Rate limit exceeded. Please try again in 60 seconds. (Rate limit exceeded)",
+      rateLimited: true,
+      retryAfterSeconds: 60,
+    });
+  });
+
+  it("retries when Retry-After is exactly at the 5s maxRetryDelayMs boundary", async () => {
+    let callCount = 0;
+    const delays: number[] = [];
+    const fetchApi = createFetchApi(
+      {},
+      async () => {
+        callCount++;
+        if (callCount === 1) {
+          return mockResponse({
+            ok: false,
+            status: 429,
+            statusText: "Too Many Requests",
+            body: "",
+            headers: { "Retry-After": "5" },
+          });
+        }
+        return mockResponse({
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          body: '{"ok":true}',
+        });
+      },
       {
         maxRateLimitRetries: 2,
         sleep: async (ms) => {
@@ -570,9 +616,19 @@ describe("createFetchApi rate-limit retries", () => {
       }
     );
 
-    await fetchApi("/test");
+    const result = await fetchApi<{ ok: boolean }>("/test");
 
-    assert.deepEqual(delays, [5000, 5000]);
+    assert.equal(callCount, 2);
+    assert.deepEqual(delays, [5000]);
+    assert.deepEqual(result, { ok: true });
+  });
+
+  it("evaluates shouldRetryRateLimit strictly against maxRetryDelayMs", () => {
+    assert.equal(shouldRetryRateLimit(0), true);
+    assert.equal(shouldRetryRateLimit(5), true);
+    assert.equal(shouldRetryRateLimit(6), false);
+    assert.equal(shouldRetryRateLimit(60), false);
+    assert.equal(shouldRetryRateLimit(undefined), false);
   });
 
   it("retries immediately when Retry-After is zero", async () => {
@@ -1143,4 +1199,83 @@ it("coalesces cross references in the bounded content cache", async () => {
   await api("/verses/Jude%205");
   await api(path);
   assert.equal(calls, 3);
+});
+
+describe("createFetchApi client IP forwarding and upstream timeout", () => {
+  it("forwards X-Lucet-Client-IP to BIBLE_API service binding when clientIp is configured", async () => {
+    const receivedHeaders: Array<string | null> = [];
+    const fetchApi = createTestFetchApi(
+      async () => {
+        throw new Error("public fetch should not be used");
+      },
+      { clientIp: "198.51.100.1" },
+      {
+        BIBLE_API: {
+          fetch: async (_input: RequestInfo | URL, init?: RequestInit) => {
+            receivedHeaders.push(new Headers(init?.headers).get("x-lucet-client-ip"));
+            return mockResponse({
+              ok: true,
+              status: 200,
+              statusText: "OK",
+              body: '{"ok":true}',
+            });
+          },
+        } as Fetcher,
+      }
+    );
+
+    await fetchApi("/random");
+    await fetchApi("/random", { clientIp: "203.0.113.9" });
+
+    assert.deepEqual(receivedHeaders, ["198.51.100.1", "203.0.113.9"]);
+  });
+
+  it("omits X-Lucet-Client-IP when clientIp is absent or whitespace-only", async () => {
+    let sawHeader = false;
+    const fetchApi = createTestFetchApi(
+      async (_input, init) => {
+        sawHeader = new Headers(init?.headers).has("x-lucet-client-ip");
+        return mockResponse({
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          body: '{"ok":true}',
+        });
+      },
+      { clientIp: "   " }
+    );
+
+    await fetchApi("/random");
+    assert.equal(sawHeader, false);
+  });
+
+  it("attaches a bounded AbortSignal by default and respects caller-supplied signals", async () => {
+    const capturedSignals: Array<AbortSignal | null | undefined> = [];
+    const fetchApi = createTestFetchApi(async (_input, init) => {
+      capturedSignals.push(init?.signal);
+      return mockResponse({
+        ok: true,
+        status: 200,
+        statusText: "OK",
+        body: '{"ok":true}',
+      });
+    });
+
+    await fetchApi("/random");
+    const controller = new AbortController();
+    await fetchApi("/random", { signal: controller.signal });
+
+    assert.ok(capturedSignals[0] instanceof AbortSignal);
+    assert.equal(capturedSignals[1], controller.signal);
+  });
+
+  it("returns GENERIC_TIMEOUT when the upstream fetch aborts with TimeoutError", async () => {
+    const fetchApi = createTestFetchApi(async () => {
+      const err = new DOMException("The operation was aborted due to timeout", "TimeoutError");
+      throw err;
+    });
+
+    const result = await fetchApi("/random");
+    assert.deepEqual(result, { error: GENERIC_TIMEOUT });
+  });
 });

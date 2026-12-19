@@ -258,8 +258,16 @@ const COMPARE_TRANSLATIONS_SCHEMA = {
     ),
 };
 
+const SEARCH_MAX_QUERY_LENGTH = 500;
+const SEARCH_DEFAULT_LIMIT = 20;
+const SEARCH_RESULT_WINDOW = 1000;
+
 const SEARCH_BIBLE_SCHEMA = {
-  query: z.string().min(1).describe("Search term or phrase (English, Hebrew, or Greek)"),
+  query: z
+    .string()
+    .min(1)
+    .max(SEARCH_MAX_QUERY_LENGTH)
+    .describe("Search term or phrase (English, Hebrew, or Greek; max 500 characters)"),
   book: z
     .string()
     .optional()
@@ -659,6 +667,23 @@ Examples: "love", "faith" in Romans, "peace" in OT,NT, "אלהים" in wlc, "κ�
       annotations: READ_ONLY_IDEMPOTENT_ANNOTATIONS,
     },
     async ({ query, book, testament, limit, offset, translation }) => {
+      if (query.trim().length === 0) {
+        return formatToolError({ error: "Search query must not be empty." });
+      }
+      if (query.length > SEARCH_MAX_QUERY_LENGTH) {
+        return formatToolError({
+          error: `Query too long (max ${SEARCH_MAX_QUERY_LENGTH} characters).`,
+        });
+      }
+
+      const effectiveLimit = limit ?? SEARCH_DEFAULT_LIMIT;
+      const effectiveOffset = offset ?? 0;
+      if (effectiveOffset + effectiveLimit > SEARCH_RESULT_WINDOW) {
+        return formatToolError({
+          error: `offset + limit must not exceed ${SEARCH_RESULT_WINDOW} (got offset=${effectiveOffset}, limit=${effectiveLimit}).`,
+        });
+      }
+
       const params = new URLSearchParams({ q: query });
       if (book) params.set("book", book);
       if (testament) params.set("testament", testament);
