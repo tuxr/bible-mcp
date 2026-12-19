@@ -21,7 +21,7 @@ export interface FetchApiOptions {
   maxRateLimitRetries?: number;
   /** Base delay for exponential backoff when Retry-After is absent (default 500ms). */
   retryBaseDelayMs?: number;
-  /** Cap per-retry wait time to stay within Worker CPU limits (default 5000ms). */
+  /** Cap per-retry wait time and max Retry-After eligible for auto-retry (default 5000ms). */
   maxRetryDelayMs?: number;
   /** Injectable sleep for tests; defaults to setTimeout-based delay. */
   sleep?: (ms: number) => Promise<void>;
@@ -31,12 +31,26 @@ export interface FetchApiOptions {
   cacheLimits?: CacheLimits;
   /** Injectable clock for TTL tests; defaults to Date.now. */
   now?: () => number;
+  /** End-user client IP (from cf-connecting-ip) to forward as X-Lucet-Client-IP. */
+  clientIp?: string;
+  /** Bounded timeout in ms for upstream Bible API requests (default 15000ms). */
+  timeoutMs?: number;
+  /** Optional caller AbortSignal for upstream Bible API requests. */
+  signal?: AbortSignal;
+}
+
+export interface FetchApiRequestOptions {
+  /** Per-request end-user client IP (from cf-connecting-ip) to forward as X-Lucet-Client-IP. */
+  clientIp?: string;
+  /** Per-request caller AbortSignal; overrides default timeout when provided. */
+  signal?: AbortSignal;
 }
 
 export const DEFAULT_BIBLE_API_URL = "http://localhost:8787";
 export const DEFAULT_MAX_RATE_LIMIT_RETRIES = 2;
 export const DEFAULT_RETRY_BASE_DELAY_MS = 500;
 export const DEFAULT_MAX_RETRY_DELAY_MS = 5000;
+export const DEFAULT_FETCH_TIMEOUT_MS = 15_000;
 export const DEFAULT_METADATA_CACHE_MAX = 16;
 export const DEFAULT_CONTENT_CACHE_MAX = 128;
 export const DEFAULT_SEARCH_CACHE_MAX = 64;
@@ -202,6 +216,7 @@ export const GENERIC_UNAVAILABLE =
 export const GENERIC_INVALID_RESPONSE = "Received an invalid response from Bible API";
 export const GENERIC_EMPTY_RESPONSE = "Received an empty response from Bible API";
 export const GENERIC_UNREACHABLE = "Unable to reach Bible API";
+export const GENERIC_TIMEOUT = "The request timed out";
 export const GENERIC_READ_FAILED = "Failed to read API response";
 export const GENERIC_REQUEST_FAILED = "Unable to complete request";
 
@@ -339,6 +354,22 @@ function hasMalformedErrorField(body: unknown): boolean {
 }
 
 /**
+ * Only auto-retry 429 responses that explicitly specify a short Retry-After
+ * within maxRetryDelayMs (default <= 5s). Long windows (e.g., 60s) or missing
+ * Retry-After headers return promptly to avoid retry storms.
+ */
+export function shouldRetryRateLimit(
+  retryAfterSeconds: number | undefined,
+  maxRetryDelayMs: number = DEFAULT_MAX_RETRY_DELAY_MS
+): boolean {
+  return (
+    retryAfterSeconds !== undefined &&
+    retryAfterSeconds >= 0 &&
+    retryAfterSeconds * 1000 <= maxRetryDelayMs
+  );
+}
+
+/**
  * Compute wait time before retrying a 429, honoring Retry-After with a cap.
  * User-facing retryAfterSeconds may exceed actual sleep when Retry-After is large;
  * we cap per-retry delay to stay within Worker CPU limits.
@@ -359,24 +390,61 @@ export function computeRetryDelayMs(
   return Math.min(exponentialDelay, maxDelayMs);
 }
 
+interface FetchOnceOptions {
+  clientIp?: string;
+  timeoutMs: number;
+  signal?: AbortSignal;
+}
+
 async function fetchOnce<T>(
   env: BibleApiEnv,
   fetchImpl: typeof fetch,
-  path: string
+  path: string,
+  options: FetchOnceOptions
 ): Promise<T | ApiError> {
   let response: Response;
+
+  const trimmedClientIp = options.clientIp?.trim();
+  const signal =
+    options.signal ??
+    (options.timeoutMs > 0 &&
+    typeof AbortSignal !== "undefined" &&
+    typeof AbortSignal.timeout === "function"
+      ? AbortSignal.timeout(options.timeoutMs)
+      : undefined);
+
+  const init: RequestInit = {};
+  if (trimmedClientIp) {
+    init.headers = { "X-Lucet-Client-IP": trimmedClientIp };
+  }
+  if (signal) {
+    init.signal = signal;
+  }
+  const hasInit = init.headers !== undefined || init.signal !== undefined;
 
   try {
     if (env.BIBLE_API) {
       // Service binding: direct Worker-to-Worker communication (same Cloudflare account)
       // The URL host doesn't matter for service bindings - it's routed internally
-      response = await env.BIBLE_API.fetch(`https://internal/v1${path}`);
+      const url = `https://internal/v1${path}`;
+      response = hasInit
+        ? await env.BIBLE_API.fetch(url, init)
+        : await env.BIBLE_API.fetch(url);
     } else {
       // Self-hosted HTTP API (cross-account or local development)
       const baseUrl = (env.BIBLE_API_URL || DEFAULT_BIBLE_API_URL).replace(/\/+$/, "");
-      response = await fetchImpl(`${baseUrl}/v1${path}`);
+      const url = `${baseUrl}/v1${path}`;
+      response = hasInit ? await fetchImpl(url, init) : await fetchImpl(url);
     }
-  } catch {
+  } catch (err) {
+    if (
+      typeof err === "object" &&
+      err !== null &&
+      "name" in err &&
+      (err as { name?: unknown }).name === "TimeoutError"
+    ) {
+      return { error: GENERIC_TIMEOUT };
+    }
     return { error: GENERIC_UNREACHABLE };
   }
 
@@ -433,7 +501,7 @@ export function friendlyHttpStatusMessage(status: number): string {
     case 404:
       return GENERIC_NOT_FOUND;
     case 408:
-      return "The request timed out";
+      return GENERIC_TIMEOUT;
     case 429:
       return "Rate limit exceeded. Please try again later.";
     case 500:
@@ -452,16 +520,22 @@ export function friendlyHttpStatusMessage(status: number): string {
   }
 }
 
-export type FetchApi = <T>(path: string) => Promise<T | ApiError>;
+export type FetchApi = <T>(
+  path: string,
+  requestOptions?: FetchApiRequestOptions
+) => Promise<T | ApiError>;
 
 export function createFetchApi(
   env: BibleApiEnv,
   fetchImpl: typeof fetch = fetch,
   options: FetchApiOptions = {}
-) {
+): FetchApi {
   const maxRateLimitRetries = options.maxRateLimitRetries ?? DEFAULT_MAX_RATE_LIMIT_RETRIES;
   const retryBaseDelayMs = options.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS;
   const maxRetryDelayMs = options.maxRetryDelayMs ?? DEFAULT_MAX_RETRY_DELAY_MS;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+  const defaultClientIp = options.clientIp;
+  const defaultSignal = options.signal;
   const sleep =
     options.sleep ??
     ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
@@ -490,11 +564,19 @@ export function createFetchApi(
 
   const inFlight = new Map<string, Promise<unknown>>();
 
-  async function fetchWithRetries<T>(path: string): Promise<T | ApiError> {
+  async function fetchWithRetries<T>(
+    path: string,
+    requestOptions?: FetchApiRequestOptions
+  ): Promise<T | ApiError> {
     let lastRateLimitError: ApiError | undefined;
+    const fetchOptions: FetchOnceOptions = {
+      clientIp: requestOptions?.clientIp ?? defaultClientIp,
+      timeoutMs,
+      signal: requestOptions?.signal ?? defaultSignal,
+    };
 
     for (let attempt = 0; attempt <= maxRateLimitRetries; attempt++) {
-      const result = await fetchOnce<T>(env, fetchImpl, path);
+      const result = await fetchOnce<T>(env, fetchImpl, path, fetchOptions);
 
       if (!isApiError(result) || !isRateLimitError(result)) {
         return result;
@@ -502,7 +584,10 @@ export function createFetchApi(
 
       lastRateLimitError = result;
 
-      if (attempt >= maxRateLimitRetries) {
+      if (
+        attempt >= maxRateLimitRetries ||
+        !shouldRetryRateLimit(result.retryAfterSeconds, maxRetryDelayMs)
+      ) {
         break;
       }
 
@@ -516,7 +601,10 @@ export function createFetchApi(
     return lastRateLimitError!;
   }
 
-  return async function fetchApi<T>(path: string): Promise<T | ApiError> {
+  return async function fetchApi<T>(
+    path: string,
+    requestOptions?: FetchApiRequestOptions
+  ): Promise<T | ApiError> {
     const bucket = caches ? classifyCacheBucket(path) : null;
     if (caches && bucket) {
       const cached = caches[bucket].get(path);
@@ -525,11 +613,16 @@ export function createFetchApi(
       }
       const pending = inFlight.get(path);
       if (pending) {
-        return pending as Promise<T | ApiError>;
+        const shared = (await pending) as T | ApiError;
+        // Never propagate another caller's per-IP 429 or timeout error across clients.
+        if (isApiError(shared) && (shared.rateLimited || shared.error === GENERIC_TIMEOUT)) {
+          return fetchWithRetries<T>(path, requestOptions);
+        }
+        return shared;
       }
     }
 
-    const promise = fetchWithRetries<T>(path).then((result) => {
+    const promise = fetchWithRetries<T>(path, requestOptions).then((result) => {
       if (caches && bucket && !isApiError(result)) {
         caches[bucket].set(path, result);
       }

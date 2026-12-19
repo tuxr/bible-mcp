@@ -497,6 +497,75 @@ describe("MCP translation support", () => {
     assert.doesNotMatch(content[0].text, /No results found/);
   });
 
+  it("search_bible rejects queries longer than 500 characters without calling upstream", async () => {
+    const { fetchApi, requestedPaths } = createRouteMockFetchApi(() => ({
+      query: "",
+      translation: "web",
+      total: 0,
+      results: [],
+    }));
+    const server = createServer(fetchApi);
+
+    const tooLong = await callMcpTool(server, "search_bible", {
+      query: "a".repeat(501),
+    });
+    assert.equal(tooLong.isError, true);
+    assert.equal(requestedPaths.length, 0);
+
+    const whitespaceOnly = await callMcpTool(server, "search_bible", {
+      query: "   ",
+    });
+    assert.equal(whitespaceOnly.isError, true);
+    assert.equal(requestedPaths.length, 0);
+
+    // Boundary: exactly 500 chars is allowed
+    const atLimit = await callMcpTool(server, "search_bible", {
+      query: "a".repeat(500),
+    });
+    assert.equal(atLimit.isError, undefined);
+    assert.equal(requestedPaths.length, 1);
+  });
+
+  it("search_bible rejects offset + limit > 1000 without calling upstream and allows sum === 1000", async () => {
+    const { fetchApi, requestedPaths } = createRouteMockFetchApi(() => ({
+      query: "love",
+      translation: "web",
+      total: 1000,
+      results: [],
+    }));
+    const server = createServer(fetchApi);
+
+    // Explicit limit pushing window past 1000
+    const explicitOver = await callMcpTool(server, "search_bible", {
+      query: "love",
+      offset: 950,
+      limit: 100,
+    });
+    assert.equal(explicitOver.isError, true);
+    const explicitText = (explicitOver.content as Array<{ type: string; text: string }>)[0].text;
+    assert.match(explicitText, /offset \+ limit must not exceed 1000/);
+    assert.equal(requestedPaths.length, 0);
+
+    // Default limit (20) + offset 990 = 1010 > 1000
+    const defaultLimitOver = await callMcpTool(server, "search_bible", {
+      query: "love",
+      offset: 990,
+    });
+    assert.equal(defaultLimitOver.isError, true);
+    const defaultText = (defaultLimitOver.content as Array<{ type: string; text: string }>)[0].text;
+    assert.match(defaultText, /offset \+ limit must not exceed 1000/);
+    assert.equal(requestedPaths.length, 0);
+
+    // Boundary: offset 900 + limit 100 === 1000 is allowed
+    const atWindow = await callMcpTool(server, "search_bible", {
+      query: "love",
+      offset: 900,
+      limit: 100,
+    });
+    assert.equal(atWindow.isError, undefined);
+    assert.equal(requestedPaths.length, 1);
+  });
+
   it("read_bible includes RTL direction metadata for WLC verse view", async () => {
     const result = await callMcpTool(createBibleDataServer(), "read_bible", {
       reference: "Genesis 1:1",

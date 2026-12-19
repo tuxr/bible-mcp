@@ -13,6 +13,15 @@ preview_urls = true
 [limits]
 cpu_ms = 250
 
+# Edge rate limiting on /mcp (60 requests per 60 seconds per client IP)
+[[ratelimits]]
+name = "MCP_RATE_LIMITER"
+namespace_id = "3001"
+
+  [ratelimits.simple]
+  limit = 60
+  period = 60
+
 # Enable observability for logs and analytics in Cloudflare dashboard
 [observability]
 enabled = true
