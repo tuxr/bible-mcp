@@ -1131,3 +1131,16 @@ describe("URL normalization, isolate LRU cache, and lexicon error context", () =
     );
   });
 });
+it("coalesces cross references in the bounded content cache", async () => {
+  let calls = 0;
+  const api = createFetchApi({}, async () => mockResponse({
+    ok: true, status: 200, statusText: "OK", body: JSON.stringify({ call: ++calls })
+  }), { enableCache: true, cacheLimits: { content: 1 } });
+  const path = "/cross-references/Jude%205";
+  await Promise.all([api(path), api(path)]);
+  await api(path);
+  assert.equal(calls, 1);
+  await api("/verses/Jude%205");
+  await api(path);
+  assert.equal(calls, 3);
+});

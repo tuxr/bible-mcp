@@ -28,6 +28,7 @@ const expectedMcpAppError = {
 };
 
 const TOOLS_WITH_TRANSLATION = [
+  "get_cross_references",
   "get_verse",
   "get_chapter",
   "search_bible",
@@ -153,6 +154,7 @@ describe("MCP tool handlers (integration)", () => {
     args: Record<string, unknown>;
     expected: typeof expectedMcpError | typeof expectedMcpAppError;
   }> = [
+    {tool:"get_cross_references",args:{reference:"John 3:16"},expected:expectedMcpError},
     {
       tool: "get_verse",
       args: { reference: "John 3:16" },
@@ -722,7 +724,7 @@ describe("MCP tool annotations, new tools, prompts, and resources", () => {
   it("publishes accurate readOnly/idempotent/destructive/openWorld annotations on all tools", async () => {
     const server = createBibleDataServer();
     const { tools } = await withMcpClient(server, (client) => client.listTools());
-    assert.equal(tools.length, 9);
+    assert.equal(tools.length, 10);
 
     for (const tool of tools) {
       assert.ok(tool.annotations, `expected annotations on ${tool.name}`);
@@ -991,3 +993,16 @@ describe("MCP tool annotations, new tools, prompts, and resources", () => {
     });
   });
 });
+for (const empty of [true, false]) {
+  it("returns ranked references, empty=" + empty, async () => {
+    const { fetchApi, requestedPaths } = createRouteMockFetchApi(() => ({
+      reference: "John 3:16", translation: "web", has_more: !empty,
+      references: empty ? [] : [{ reference: "Romans 5:8", text: "God demonstrates" }],
+    }));
+    const result = await callMcpTool(createServer(fetchApi), "get_cross_references", {
+      reference: "John 3:16", limit: 5,
+    });
+    assert.equal(requestedPaths[0], "/cross-references/John%203%3A16?limit=5");
+    assert.match(JSON.stringify(result.content), empty ? /No cross-references/ : /Romans 5:8.*God demonstrates.*More related/);
+  });
+}

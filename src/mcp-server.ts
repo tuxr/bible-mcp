@@ -206,6 +206,12 @@ const listBooksTestamentSchema = z
   )
   .describe("Filter: OT (Old Testament), NT (New Testament), AP (Apocrypha), all (default)");
 
+const GET_CROSS_REFERENCES_SCHEMA = {
+  reference: z.string().min(1).describe("Single verse, e.g. John 3:16 or Jude 5"),
+  translation: translationSchema,
+  limit: z.number().int().min(1).max(25).optional().describe("Results (default 10)"),
+};
+
 const GET_VERSE_SCHEMA = {
   reference: z
     .string()
@@ -427,6 +433,38 @@ export function createServer(fetchApi: FetchApi) {
   // ===========================================================================
   // TOOL: Get Verse
   // ===========================================================================
+  server.registerTool(
+    "get_cross_references",
+    {
+      title: "Get Cross-References",
+      description: "Find vote-ranked related passages with previews for one Bible verse.",
+      inputSchema: GET_CROSS_REFERENCES_SCHEMA,
+      annotations: READ_ONLY_IDEMPOTENT_ANNOTATIONS,
+    },
+    async ({ reference, translation, limit }) => {
+      const params = new URLSearchParams();
+      if (translation) params.set("translation", translation);
+      if (limit) params.set("limit", String(limit));
+      const path = `/cross-references/${encodeURIComponent(reference)}${params.size ? "?" + params : ""}`;
+      const data = await fetchApi<{
+        reference: string;
+        translation: string;
+        references: {reference: string; text: string | null; preview_truncated: boolean}[];
+        has_more: boolean;
+      }>(path);
+      if (isError(data)) return formatToolError(data, { reference });
+      const text = [
+        `### ${data.reference} · ${data.translation.toUpperCase()}`,
+        "",
+        ...data.references.map((item,i) =>
+          `${i+1}. **${item.reference}** — ${item.text ?? "Preview unavailable"}${item.preview_truncated && item.text ? "…" : ""}`),
+        !data.references.length ? "No cross-references recorded." : "",
+        data.has_more ? "More related passages available (maximum 25 per request)." : "",
+        "[OpenBible.info](https://www.openbible.info/labs/cross-references/) · CC BY 4.0",
+      ].join("\n");
+      return { content: [{ type: "text", text }] };
+    }
+  );
   server.registerTool(
     "get_verse",
     {
