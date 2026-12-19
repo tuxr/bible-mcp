@@ -33,6 +33,7 @@ export const SERVER_INFO = {
   mcp_endpoint: "/mcp",
   tools: [
     "read_bible",
+    "get_cross_references",
     "get_verse",
     "get_chapter",
     "compare_translations",

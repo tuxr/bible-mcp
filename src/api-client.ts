@@ -94,6 +94,7 @@ export function classifyCacheBucket(path: string): CacheBucket | null {
     return "metadata";
   }
   if (
+    path.startsWith("/cross-references/") ||
     path.startsWith("/verses/") ||
     path.startsWith("/chapters/") ||
     path.startsWith("/lexicon")
