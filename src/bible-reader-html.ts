@@ -9,7 +9,7 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Hebrew:wght@400;700&display=swap" rel="stylesheet">
-  <title>Bible Reader</title>
+  <title>Lucet Bible Reader</title>
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
 

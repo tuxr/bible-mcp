@@ -5,8 +5,8 @@ Guidance for AI agents and humans working in this repository.
 ## Live URLs
 
 - **Documentation:** https://tuxr.github.io/bible-mcp
-- **MCP Endpoint:** `https://bible-mcp.dws-cloud.com/mcp`
-- **Server Info (JSON):** https://bible-mcp.dws-cloud.com
+- **MCP Endpoint:** `https://mcp.lucetbible.com/mcp`
+- **Server Info (JSON):** https://mcp.lucetbible.com
 - **Bible API:** Private Cloudflare Worker (`tuxr/bible-api`) accessed exclusively via Cloudflare Service Binding (`env.BIBLE_API`) in production (`workers_dev = false`, no public hostname).
 
 ## Commands

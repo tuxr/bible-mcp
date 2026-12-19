@@ -3,7 +3,7 @@
   "mcpServers": {
     "bible": {
       "type": "streamable-http",
-      "url": "https://bible-mcp.dws-cloud.com/mcp"
+      "url": "https://mcp.lucetbible.com/mcp"
     }
   }
 }

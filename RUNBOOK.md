@@ -7,8 +7,8 @@ the cross-repo dependency on the private `bible-api` Worker.
 
 | What | URL / Target |
 |------|--------------|
-| MCP endpoint (prod) | `https://bible-mcp.dws-cloud.com/mcp` |
-| Server info (JSON)  | `https://bible-mcp.dws-cloud.com` |
+| MCP endpoint (prod) | `https://mcp.lucetbible.com/mcp` |
+| Server info (JSON)  | `https://mcp.lucetbible.com` |
 | Docs                | `https://tuxr.github.io/bible-mcp` |
 | Bible API           | Private Cloudflare Worker (`bible-api`, Service-Binding-only — no public hostname; `workers_dev = false`) |
 
@@ -67,7 +67,7 @@ npx wrangler deploy --dry-run
 
 ## Prod smoke tests (post-deploy)
 
-Run against `https://bible-mcp.dws-cloud.com`:
+Run against `https://mcp.lucetbible.com`:
 
 - `GET /` → returns `version: "2.2.0"` and all 9 tools.
 - `list_translations` → lists all 6 editions (`WEB`, `KJV`, `BSB`, `WLC`, `TCGNT`, `SBLGNT`).

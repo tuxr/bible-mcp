@@ -24,10 +24,11 @@ const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"
 // Server Info JSON (pre-serialized once per isolate for GET /)
 // =============================================================================
 export const SERVER_INFO = {
-  name: "Bible MCP",
+  name: "Lucet Bible MCP",
   version: "2.2.0",
   description:
-    "MCP server for Bible verse lookup, chapter reading, full-text search, translation comparison, and Greek/Hebrew lexicon study",
+    "Lucet Bible MCP server for verse lookup, chapter reading, full-text search, translation comparison, and Greek/Hebrew lexicon study",
+  website: "https://lucetbible.com",
   documentation: "https://tuxr.github.io/bible-mcp",
   mcp_endpoint: "/mcp",
   tools: [
