@@ -453,16 +453,21 @@ export function createServer(fetchApi: FetchApi) {
         has_more: boolean;
       }>(path);
       if (isError(data)) return formatToolError(data, { reference });
-      const text = [
-        `### ${data.reference} · ${data.translation.toUpperCase()}`,
-        "",
-        ...data.references.map((item,i) =>
-          `${i+1}. **${item.reference}** — ${item.text ?? "Preview unavailable"}${item.preview_truncated && item.text ? "…" : ""}`),
-        !data.references.length ? "No cross-references recorded." : "",
-        data.has_more ? "More related passages available (maximum 25 per request)." : "",
-        "[OpenBible.info](https://www.openbible.info/labs/cross-references/) · CC BY 4.0",
-      ].join("\n");
-      return { content: [{ type: "text", text }] };
+      const lines = [`### ${data.reference} · ${data.translation.toUpperCase()}`, ""];
+      if (data.references.length === 0) {
+        lines.push("No cross-references recorded.");
+      } else {
+        for (const [i, item] of data.references.entries()) {
+          lines.push(
+            `${i + 1}. **${item.reference}** — ${item.text ?? "Preview unavailable"}${item.preview_truncated && item.text ? "…" : ""}`
+          );
+        }
+        if (data.has_more) {
+          lines.push("", "More related passages available (maximum 25 per request).");
+        }
+      }
+      lines.push("", "[OpenBible.info](https://www.openbible.info/labs/cross-references/) · CC BY 4.0");
+      return { content: [{ type: "text", text: lines.join("\n") }] };
     }
   );
   server.registerTool(
