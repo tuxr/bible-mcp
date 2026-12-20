@@ -1,154 +1,94 @@
-# Lucet Bible MCP Server
+# Lucet Bible MCP
 
-A public MCP (Model Context Protocol) server for Bible verse lookup, chapter reading, full-text search, side-by-side translation comparison, and Greek/Hebrew lexicon word study — part of [Lucet Bible](https://lucetbible.com) and powered by [Bible API](https://github.com/tuxr/bible-api) on Cloudflare Workers + D1.
+Read a passage, compare translations, follow cross-references or study the
+Greek and Hebrew behind a verse. Connect an MCP client to the hosted server
+using **Streamable HTTP**. No API key or local installation is required.
 
-**Web App:** https://lucetbible.com  
-**Documentation:** https://tuxr.github.io/bible-mcp  
-**MCP Endpoint:** `https://mcp.lucetbible.com/mcp`
+```text
+https://mcp.lucetbible.com/mcp
+```
 
-## Features
+[Setup by client](https://github.com/tuxr/bible-mcp/wiki/Client-Setup) ·
+[Tool guide](https://tuxr.github.io/bible-mcp/) ·
+[Read on the web](https://lucetbible.com) ·
+[Contributor wiki](https://github.com/tuxr/bible-mcp/wiki)
 
-- 📖 **Get Verse & Interactive Reader** — Retrieve single verses, ranges, chapters, or comma-separated references with context inheritance (plus an interactive MCP App reader UI)
-- ⚖️ **Compare Translations** — Compare the same verse or passage across 2–6 editions in parallel in a single call
-- 🔍 **Search Bible** — Full-text search across ~144,500 verses with book/testament (`OT`, `NT`, `AP`, `OT,NT`) filters and automatic Hebrew/Greek diacritic folding
-- 📘 **Greek & Hebrew Word Study** — Optional per-word Strong's tagging, lemmas, morphology, and glosses on `get_chapter`, single & batch `lookup_lexicon`, and original-language concordance lookup via `find_word_occurrences`
-- 📚 **List Books & Translations** — Browse all 86 books (OT + NT + Apocrypha) and all 6 editions
-- 🎲 **Random Verse** — With optional book/testament filters
+Try “Compare John 3:16 in BSB, WEB and SBLGNT” or “Find other uses of
+Strong’s G25 in John.” If a client does not support the interactive reader,
+ask for the passage as text.
 
-## Available Tools
+## Tools
 
-| Tool | Description |
-|------|-------------|
-| `read_bible` | Interactive MCP App reader with book/chapter browser, red-letter Jesus segments, RTL Hebrew support, and translation toggle |
-| `get_cross_references` | Ranked related passages for one verse with previews, `limit`/`offset` pagination, automatic `bsb` fallback for single-testament editions (`wlc`, `sblgnt`, `tcgnt`), and optional `ref_versification="wlc"` (OpenBible.info, CC BY 4.0) |
-| `get_verse` | Fetch verses by reference (e.g., `"John 3:16"`, `"Romans 8:28-39"`, `"Romans 14:14, 22-23"`) |
-| `get_chapter` | Get a full chapter with prev/next navigation hints and optional `include_words=true` word-study tagging |
-| `compare_translations` | Compare a passage across 2–6 translations in parallel (default: `bsb`, `web`, `kjv`) |
-| `search_bible` | Full-text search with `book`, `testament` (`OT`, `NT`, `AP`, `OT,NT`), `limit`, and `offset` |
-| `lookup_lexicon` | Look up Greek (`G*`) or Hebrew (`H*`) Strong's lexicon entries by single `id` or batch `ids` |
-| `find_word_occurrences` | Find all verses where a Greek (`G*`) or Hebrew (`H*`) Strong's word occurs, with book distribution, contextual glosses, and book/pagination filters |
-| `list_books` | List Bible books with chapter counts, filterable by testament |
-| `list_translations` | Show all available translations |
-| `get_random_verse` | Get a random verse, optionally filtered by book or testament |
+| Tool | When to use it |
+| --- | --- |
+| `get_verse` | Read a verse, range or list such as `Romans 14:14, 22-23`. |
+| `get_chapter` | Get a chapter with navigation. Set `include_words` to `true` for tagged Greek or Hebrew. |
+| `read_bible` | Open a passage in the interactive reader in clients that support MCP Apps. |
+| `compare_translations` | Compare two to six editions. The default selection is BSB, WEB and KJV. |
+| `search_bible` | Search one translation. Filter by book or testament. Use `OT,NT` for the 66-book canon. Hebrew and Greek searches ignore diacritics. |
+| `get_cross_references` | Find ranked related passages for one verse. Supply `ref_versification: "wlc"` for Masoretic verse numbering. Cross-testament previews can fall back to BSB. |
+| `lookup_lexicon` | Look up one Strong’s `id` such as `H7225`, or pass up to 50 in `ids`. |
+| `find_word_occurrences` | Find verses containing a Strong’s ID. Choose the original-language `source` and the display `translation` separately. Display defaults to BSB. |
+| `list_books` | Browse book IDs and chapter counts. Filter by `OT`, `NT` or `AP`. |
+| `list_translations` | Check which editions and languages the server offers. |
+| `get_random_verse` | Pick a verse, optionally restricted to a book or testament. |
 
-## Supported Translations
+## Prompts
 
-- `web` — World English Bible (default, OT + NT + Apocrypha)
-- `kjv` — King James Version (OT + NT + Apocrypha)
-- `bsb` — Berean Standard Bible (66-book canon)
-- `wlc` — Westminster Leningrad Codex (Hebrew Old Testament, word-study tagged)
-- `tcgnt` — Text-Critical Greek New Testament (Greek NT, word-study tagged)
-- `sblgnt` — SBL Greek New Testament (Greek NT, word-study tagged)
+Clients that expose MCP prompts can also start with one of these templates.
 
-Use `list_translations` to inspect the live catalogue.
+| Prompt | Arguments |
+| --- | --- |
+| `daily-verse` | Optional `testament` and `translation` for a verse and reflection questions. |
+| `study-passage` | A `reference`, such as `Psalm 23`, and optional `translation`. |
+| `topical-search` | A `topic`, such as `mercy`, and optional `testament` and `translation`. |
 
-## Development
+## Editions
 
-### Prerequisites
+Verse lookup defaults to `web` (World English Bible). Both `web` and `kjv`
+(King James Version) include the Apocrypha. `bsb` (Berean Standard Bible)
+covers 66 books. For tagged word study, choose `wlc` (Westminster Leningrad
+Codex, Hebrew Old Testament), `tcgnt` (Text-Critical Greek New Testament) or
+`sblgnt` (SBL Greek New Testament). Check the testament before requesting a
+passage from a single-testament edition.
 
-- Node.js 22+
-- A local or self-hosted [Bible API](https://github.com/tuxr/bible-api) instance (production `bible-api` is private / Service-Binding-only)
+## Agent plugin
 
-### Setup
+Clients that support [Agent Plugins](https://agent-plugins.org/) can use
+[plugin.json](plugin.json), the hosted [server configuration](mcp.json) and
+the [scripture lookup skill](skills/scripture-lookup/SKILL.md) together.
+The plugin connects to the same public endpoint. Configure it once, either
+as a plugin or as a remote server. See the [Cursor instructions](https://github.com/tuxr/bible-mcp/wiki/Client-Setup#cursor)
+for a standalone configuration.
 
-```bash
+## Develop locally
+
+Use Node.js 22.13+ and npm. Tests, MCP discovery and the reader resource
+work without access to the private scripture service.
+
+```sh
 npm ci
-# In another terminal, start bible-api locally on http://localhost:8787
-npm run dev:local
+npm run typecheck
+npm test
+npm run dev:local -- --local --port 8792
 ```
 
-Your MCP server will be running at `http://localhost:8787/mcp` (or the port Wrangler prints if `bible-api` is on `8787`).
+In another terminal, run `curl -fsS http://127.0.0.1:8792/` for metadata or
+`npm run inspect` and connect to `http://127.0.0.1:8792/mcp` over Streamable HTTP.
+Passage lookups require a compatible local backend on `http://localhost:8787`.
+There is no public Lucet REST endpoint.
 
-### Testing & Coverage
+[The Worker](src/index.ts) uses a stateless SDK v2 server for each request.
+The [client](src/api-client.ts) shares a bounded cache and in-flight requests
+within the isolate. In production it calls the private `BIBLE_API` service
+binding. See [architecture](https://github.com/tuxr/bible-mcp/wiki/Architecture)
+and the [release runbook](RUNBOOK.md) for verification and deployment.
 
-```bash
-npm run typecheck      # Type-check production + test configs
-npm test               # Run unit & MCP integration tests
-npm run test:coverage  # Run tests with Node v8 coverage report
-npm run inspect        # Open MCP Inspector
-```
+## Credits and license
 
-## Deployment
-
-Merging to `main` deploys automatically via Cloudflare Workers Builds (with `workers_dev = false` and `preview_urls = true`). For manual or self-hosted deploys:
-
-```bash
-npm run deploy
-```
-
-## Connecting to Claude.ai
-
-1. Go to **Claude.ai Settings → Connectors**
-2. Add the MCP server URL: `https://mcp.lucetbible.com/mcp`
-3. All 11 Bible tools and 3 prompts will be available in your conversations
-
-## Cursor / Agent Plugin
-
-This repository is an [Agent Plugin](https://agent-plugins.org/) (`plugin.json` + `mcp.json` + `skills/`). It does **not** start a local MCP process or wrap a REST API. Cursor loads the skill and connects to the **hosted** Streamable HTTP endpoint:
-
-`https://mcp.lucetbible.com/mcp`
-
-No API key is required.
-
-### Install from this repo (local plugin path)
-
-1. Clone or use a local checkout of this repository.
-2. Point Cursor at it as a local plugin (symlink or copy):
-
-```bash
-ln -s /path/to/bible-mcp ~/.cursor/plugins/local/bible-mcp
-```
-
-3. Restart Cursor, or run **Developer: Reload Window**.
-4. In **Customize**, confirm the `bible-mcp` plugin: skill `scripture-lookup` and MCP server `bible`.
-
-On Teams/Enterprise, local plugin imports may need to be enabled by an admin.
-
-## Example Usage
-
-Once connected, you can ask your AI assistant things like:
-
-- "Compare John 3:16 across BSB, WEB, KJV, and SBLGNT"
-- "Read Romans 14:14, 22-23" (comma-separated with context inheritance)
-- "Look up Strong's G25 (agapaō) and H7225 (reshit) in the lexicon"
-- "Find every verse where Strong's G25 (agapaō) occurs in the Gospel of John"
-- "Get John 3 in SBLGNT with word-study tagging"
-- "Search the 66-book Bible (OT,NT) for 'faith'"
-- "Read Genesis 1:1 in WLC Hebrew"
-
-## Architecture
-
-```mermaid
-graph LR
-    Client([AI Client]) -->|Streamable HTTP MCP| MCP[Bible MCP Worker]
-    MCP -->|Service Binding + Isolate LRU Cache| API[Bible API Worker]
-    API -->|D1 Read Replication| D1[(D1 SQLite + FTS5)]
-```
-
-- **MCP Server:** Cloudflare Worker (`agents` + `@modelcontextprotocol/sdk`) with bounded in-isolate LRU caching & in-flight request deduplication
-- **Bible API:** Private Cloudflare Worker ([GitHub](https://github.com/tuxr/bible-api)) bound over Cloudflare Service Bindings
-- **Database:** Cloudflare D1 (~144,500 verses, Strong's lexicons, keyed contentless FTS5 `verses_search`)
-
-### API Connection Options
-
-| Option | Use Case | Configuration |
-|--------|----------|---------------|
-| **Service Binding (recommended)** | Both workers in the same Cloudflare account (private, zero public HTTP) | Configure `[[services]]` in `wrangler.toml` |
-| **Self-hosted HTTP API** | Cross-account or local dev (`bible-api` running locally) | Set `BIBLE_API_URL` in `wrangler.toml` |
-
-**Using a Service Binding (default in `wrangler.toml`):**
-```toml
-[[services]]
-binding = "BIBLE_API"
-service = "bible-api"  # Your Bible API worker name
-```
-
-**Using a self-hosted HTTP API:**
-```toml
-[vars]
-BIBLE_API_URL = "https://your-bible-api.example.com"
-```
-
-## License
-
-MIT
+The [MIT license](LICENSE) covers this server. Scripture and study data have
+their own terms. Sources include [eBible](https://ebible.org/),
+[Berean Bible](https://berean.bible/), [STEPBible](https://github.com/STEPBible/STEPBible-Data)
+and [Open Scriptures](https://github.com/openscriptures/strongs).
+Cross-references come from [OpenBible.info](https://www.openbible.info/labs/cross-references/)
+under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).

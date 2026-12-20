@@ -39,26 +39,12 @@ custom_domain = true
 # =============================================================================
 # Bible API Connection
 # =============================================================================
-# Choose ONE of the following options:
-#
-# OPTION 1: Service Binding (same Cloudflare account - private, zero-hop, no public HTTP)
-# Production `bible-api` runs privately with no public hostname; bind directly to it here.
-# The binding name (BIBLE_API) must match the code, while "service" is YOUR worker name.
+# Production uses a private Worker. The binding takes precedence over BIBLE_API_URL.
 [[services]]
 binding = "BIBLE_API"
-service = "bible-api"  # Change this to your Bible API worker name
+service = "bible-api"
 
-# OPTION 2: Self-hosted HTTP API (cross-account or standalone bible-api deployment)
-# Comment out the [[services]] block above and uncomment this:
-# [vars]
-# BIBLE_API_URL = "https://your-bible-api.example.com"
-
-# =============================================================================
-# Local development environment
-# =============================================================================
-# Production `bible-api` is Service-Binding-only (not exposed publicly).
-# For local development, start `bible-api` locally (`npm run dev` on port 8787)
-# and run `npm run dev:local` (or `wrangler dev --env dev`), or point
-# BIBLE_API_URL at your own self-hosted bible-api instance.
+# Local development uses HTTP instead. Start a compatible backend on 8787.
+# npm run dev:local -- --local --port 8792
 [env.dev.vars]
 BIBLE_API_URL = "http://localhost:8787"

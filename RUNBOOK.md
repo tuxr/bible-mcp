@@ -1,87 +1,69 @@
-# Deploy & Migration Runbook
+# Verify and release Lucet Bible MCP
 
-Operational guide for shipping changes to the Bible MCP server and coordinating
-the cross-repo dependency on the private `bible-api` Worker.
+[The hosted guide](https://tuxr.github.io/bible-mcp/) is published from
+[docs](docs/). The [wiki](https://github.com/tuxr/bible-mcp/wiki) has its own
+Git history. The [Worker](src/index.ts) serves discovery at
+[the server root](https://mcp.lucetbible.com/) and Streamable HTTP at
+`https://mcp.lucetbible.com/mcp`.
 
-## Live targets
+## Test the checkout
 
-| What | URL / Target |
-|------|--------------|
-| MCP endpoint (prod) | `https://mcp.lucetbible.com/mcp` |
-| Server info (JSON)  | `https://mcp.lucetbible.com` |
-| Docs                | `https://tuxr.github.io/bible-mcp` |
-| Bible API           | Private Cloudflare Worker (`bible-api`, Service-Binding-only — no public hostname; `workers_dev = false`) |
+Use Node 22.13+ and start with a clean install. The first three commands
+match [CI](.github/workflows/ci.yml). Coverage reruns the suites.
 
-## Architecture & the cross-repo dependency
-
-```
-MCP Client → bible-mcp (this repo) ──[service binding]──► private bible-api → D1 Read Replicas
-```
-
-- `bible-mcp` and `bible-api` are **separate Workers in the same Cloudflare
-  account**, wired by a **Service Binding** (`[[services]] binding = "BIBLE_API"`
-  in `wrangler.toml`). `workers_dev = false` on both Workers; `bible-mcp` keeps
-  `preview_urls = true` for PR preview builds.
-- The MCP server is **dynamic**: `list_translations`, the `read_bible`
-  translation toggle, and RTL detection all derive from whatever `bible-api`
-  returns.
-- **CI & Deployment**: `.github/workflows/ci.yml` runs `typecheck` and `test` on
-  every PR and push to `main`. Merging to `main` deploys automatically via
-  Cloudflare Workers Builds (`npm run deploy` remains as a manual fallback).
-
-### RTL/language contract (important)
-
-The reader renders right-to-left when the API response indicates Hebrew. Detection
-order (see `src/translation-utils.ts`):
-
-1. Server-provided `direction: "rtl" | "ltr"` in structured content (authoritative).
-2. Fallback: `language` is `he` / `heb` / `he-*`, **or** translation `id === "wlc"`.
-
-**Therefore any new Hebrew translation in `bible-api` should set `language: "he"`.**
-
-## Adding a translation — go-live order
-
-The gate is the **`bible-api` D1 migration**, not this repo.
-
-### 1. `bible-api` first (owned in `tuxr/bible-api`)
-- Reserve a `search_id`, run the pipeline (`data:download`, `data:parse`, `data:tag`),
-  and seed/backfill production D1.
-- Merge to `main` so Workers Builds deploys `bible-api`.
-- Verify via D1 query or downstream consumer (`bible-web` / `bible-mcp`).
-
-### 2. `bible-mcp` second (this repo, optional doc/description update)
-- Pre-flight: `npm run typecheck`, `npm test`, `npm run test:coverage`, and `npx wrangler deploy --dry-run`.
-- Open a PR, confirm CI + Workers Builds preview pass, and merge to `main`.
-- Smoke-test prod (below).
-
-## Pre-deploy checklist (this repo)
-
-```bash
+```sh
+npm ci
 npm run typecheck
 npm test
 npm run test:coverage
-npx wrangler deploy --dry-run
+npx wrangler deploy --dry-run --env ""
 ```
 
-- Confirm `agents` (`^0.37.1`), `@modelcontextprotocol/server` (`2.4.0`), `@modelcontextprotocol/ext-apps` (`^2.2.0`), and `zod` (`^4.6.7`) remain aligned.
+The smoke test boots a real local Worker, connects the MCP SDK, compares
+discovery with the documented tools and prompts, and reads the HTML resource.
+It needs no D1 access. For interactive checks, follow [local setup](README.md#develop-locally).
+Use `http://127.0.0.1:8792/mcp` in Inspector. A working tool list proves
+the transport is up. Use an actual lookup to verify the backend.
 
-## Prod smoke tests (post-deploy)
+## Change a translation or binding
 
-Run against `https://mcp.lucetbible.com`:
+- Production uses the `BIBLE_API` service binding in [wrangler.toml](wrangler.toml).
+  The binding takes precedence over `BIBLE_API_URL`, which points at port
+  8787 in the local `dev` environment. Keep the production service private.
+- The API owner must seed, validate and release new data before MCP advertises
+  it. This repository has no D1 migration or seed step. Check `list_translations`,
+  a known passage, search and an out-of-coverage request.
+- Keep language metadata accurate. Explicit `direction` wins in the reader.
+  Fallbacks recognize `wlc`, `he`, `heb` and `he-*`. Test both text output
+  and reader layout, including switching back to English.
+- Update descriptions, examples, coverage tests, the guide and wiki if needed.
+  Keep the Worker version, SDK server version and package version aligned
+  when cutting a versioned release.
 
-- `GET /` → returns `version: "2.2.0"` and all 11 tools.
-- `list_translations` → lists all 6 editions (`WEB`, `KJV`, `BSB`, `WLC`, `TCGNT`, `SBLGNT`).
-- `compare_translations` (`"John 3:16"`, `["bsb", "web", "kjv", "sblgnt"]`) → returns parallel comparison.
-- `lookup_lexicon` (`id: "G25"`) → returns `ἀγαπάω` entry with gloss and definition.
-- `read_bible` (`"Genesis 1:1"`, `translation: "wlc"`) → renders right-to-left Hebrew.
+## Ship and verify
 
-## Rollback
+1. Merge the reviewed PR after local checks pass. Workers Builds deploys
+   `main`. Use `npm run deploy` only for an intentional manual deployment.
+2. In the Cloudflare dashboard, confirm the new `bible-mcp` deployment
+   and check sampled logs and metrics. Compare `GET /` with the expected
+   [metadata](src/index.ts). A cached version string alone cannot identify
+   a deployment.
+3. Connect an MCP client to the hosted endpoint. Compare `tools/list` and
+   `prompts/list` with the root metadata. Then check the relevant rows below.
+4. For guide changes, verify the published page, copy button, client switcher
+   and links. Verify wiki changes on GitHub separately.
 
-- No database changes are made by `bible-mcp` deploys, so rollback is code-only:
-  roll back the Worker version in the Cloudflare dashboard (Workers & Pages →
-  `bible-mcp` → Deployments) or `npx wrangler rollback`, then revert on `main`.
+| Check | Expected result |
+| --- | --- |
+| `list_translations` | The expected editions and language labels appear. |
+| `compare_translations` for John 3:16 in BSB, WEB and SBLGNT | Each requested edition is labeled. |
+| `get_cross_references` for John 3:16 | Ranked references, previews and attribution. |
+| `lookup_lexicon` and `find_word_occurrences` for G25 | A Greek entry and matching verses. |
+| `read_bible` for Genesis 1:1 in WLC | Hebrew flows right to left. Switching back to WEB restores left to right. |
+| `get_chapter` for John 3 in WLC | A missing-passage error. No silent translation switch. |
 
-## Observability
-
-- Cloudflare dashboard → Workers & Pages → **bible-mcp** → Logs / Metrics
-  (`[observability.logs] head_sampling_rate = 0.1`, `upload_source_maps = true`).
+For a 429, honor `Retry-After`. If discovery works but requests fail, check
+the binding and upstream deployment before changing the MCP transport.
+For a regression, restore the last known good Worker in Cloudflare and
+revert the offending change via PR. A Worker rollback leaves scripture
+data, GitHub Pages and wiki history untouched.
