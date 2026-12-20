@@ -11,8 +11,12 @@ import {
 } from "@modelcontextprotocol/ext-apps/server";
 import {
   formatToolError,
+  getLexiconOccurrences,
   isApiError as isError,
+  normalizeLexiconId,
   type FetchApi,
+  type LexiconEntry,
+  type LexiconOccurrencesResponse,
 } from "./api-client.ts";
 import { BIBLE_READER_HTML } from "./bible-reader-html.ts";
 import { readerStructuredContent } from "./translation-utils.ts";
@@ -42,18 +46,6 @@ interface VerseWord {
   morph?: string;
   gloss?: string;
   parts?: VerseWordPart[];
-}
-
-interface LexiconEntry {
-  strong: string;
-  lemma: string;
-  language: string;
-  transliteration?: string;
-  pronunciation?: string;
-  partOfSpeech?: string;
-  gloss?: string;
-  definition?: string;
-  occurrences?: number;
 }
 
 interface AttributionEntry {
@@ -304,6 +296,76 @@ const LOOKUP_LEXICON_SCHEMA = {
     .describe("Batch of 1 to 50 Strong's lexicon IDs (e.g., ['G25', 'G2889', 'H7225'])"),
 };
 
+const OCCURRENCES_DEFAULT_TRANSLATION = "bsb";
+const OCCURRENCES_DEFAULT_LIMIT = 20;
+const OCCURRENCES_MAX_LIMIT = 50;
+const OCCURRENCES_MAX_OFFSET = 975;
+const OCCURRENCES_RESULT_WINDOW = 1000;
+const OCCURRENCES_TOP_BOOKS_LIMIT = 8;
+
+const occurrencesTranslationSchema = z
+  .preprocess(
+    (val) => {
+      if (typeof val !== "string") return val;
+      const trimmed = val.trim().toLowerCase();
+      return trimmed === "" ? undefined : trimmed;
+    },
+    z.string().optional()
+  )
+  .describe(
+    "Display translation ID for verse text (default: 'bsb' — Berean Standard Bible). Accepts 'bsb', 'web', 'kjv', 'wlc', 'tcgnt', 'sblgnt', or any available translation from list_translations"
+  );
+
+const lexiconSourceSchema = z
+  .preprocess(
+    (val) => {
+      if (typeof val !== "string") return val;
+      const trimmed = val.trim().toLowerCase();
+      return trimmed === "" ? undefined : trimmed;
+    },
+    z.enum(["wlc", "sblgnt", "tcgnt"]).optional()
+  )
+  .describe(
+    "Original-language source edition: 'wlc' (Hebrew OT), 'sblgnt' (SBL Greek NT), or 'tcgnt' (Text-Critical Greek NT). Defaults to the standard source for the Strong's ID language."
+  );
+
+const FIND_WORD_OCCURRENCES_SCHEMA = {
+  id: z
+    .string()
+    .min(1)
+    .describe("Strong's lexicon ID (e.g., 'G25', 'G2316', 'H7225', 'H1254A')"),
+  translation: occurrencesTranslationSchema,
+  source: lexiconSourceSchema,
+  book: z
+    .preprocess(
+      (val) => {
+        if (typeof val !== "string") return val;
+        const trimmed = val.trim();
+        return trimmed === "" ? undefined : trimmed;
+      },
+      z.string().optional()
+    )
+    .describe(
+      "Optional book name, abbreviation, or ID to narrow results (e.g., 'John', 'JHN', 'Romans', 'ROM')"
+    ),
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(OCCURRENCES_MAX_LIMIT)
+    .optional()
+    .describe("Max verses to return per page (1-50, default: 20)"),
+  offset: z
+    .number()
+    .int()
+    .min(0)
+    .max(OCCURRENCES_MAX_OFFSET)
+    .optional()
+    .describe(
+      "Number of matching verses to skip for pagination (0-975, offset + limit <= 1000, default: 0)"
+    ),
+};
+
 const LIST_BOOKS_SCHEMA = {
   testament: listBooksTestamentSchema,
 };
@@ -393,6 +455,124 @@ export function isChapterReference(
   }
 
   return { isChapter: false };
+}
+
+function pluralize(count: number, singular: string, plural = `${singular}s`): string {
+  return count === 1 ? singular : plural;
+}
+
+function formatLexiconOccurrences(data: LexiconOccurrencesResponse): string {
+  const { entry } = data;
+  const translit = entry.transliteration ? ` (${entry.transliteration})` : "";
+  const lines: string[] = [`### ${entry.strong} — ${entry.lemma}${translit}`];
+
+  const meta: string[] = [];
+  if (entry.gloss) meta.push(`**Gloss:** ${entry.gloss}`);
+  meta.push(`**Source:** ${data.source.toUpperCase()}`);
+  meta.push(`**Translation:** ${data.translation.toUpperCase()}`);
+  lines.push(meta.join(" · "));
+
+  const sortedBooks = [...data.books].sort(
+    (a, b) => b.occurrenceCount - a.occurrenceCount || b.verseCount - a.verseCount
+  );
+
+  if (data.bookFilter) {
+    const matchedBook = data.books.find(
+      (b) =>
+        b.bookId.toLowerCase() === data.bookFilter!.toLowerCase() ||
+        b.bookName.toLowerCase() === data.bookFilter!.toLowerCase()
+    );
+    const filterLabel = matchedBook?.bookName ?? data.bookFilter;
+    const filteredSummary = matchedBook
+      ? `${matchedBook.occurrenceCount} ${pluralize(matchedBook.occurrenceCount, "occurrence")} across ${data.filteredVerses} ${pluralize(data.filteredVerses, "verse")}`
+      : `${data.filteredVerses} ${pluralize(data.filteredVerses, "verse")}`;
+    lines.push(
+      `**Occurrences:** ${data.totalOccurrences} total ${pluralize(data.totalOccurrences, "occurrence")} across ${data.totalVerses} ${pluralize(data.totalVerses, "verse")} (**Filtered to ${filterLabel}:** ${filteredSummary})`
+    );
+  } else {
+    lines.push(
+      `**Occurrences:** ${data.totalOccurrences} ${pluralize(data.totalOccurrences, "occurrence")} across ${data.totalVerses} ${pluralize(data.totalVerses, "verse")}`
+    );
+  }
+
+  if (sortedBooks.length > 0) {
+    const topBooks = sortedBooks
+      .slice(0, OCCURRENCES_TOP_BOOKS_LIMIT)
+      .map(
+        (b) =>
+          `${b.bookName} (${b.occurrenceCount}×, ${b.verseCount} ${pluralize(b.verseCount, "verse")})`
+      );
+    const remaining = sortedBooks.length - topBooks.length;
+    const suffix = remaining > 0 ? ` (+${remaining} more)` : "";
+    lines.push(`**Top books:** ${topBooks.join(", ")}${suffix}`);
+  }
+
+  if (data.highFrequency && !data.bookFilter) {
+    const exampleBook = sortedBooks[0]?.bookName ?? "John";
+    lines.push(
+      "",
+      `> **Note:** High-frequency word (${data.totalOccurrences} ${pluralize(data.totalOccurrences, "occurrence")} across ${data.totalVerses} ${pluralize(data.totalVerses, "verse")}). Pass \`book\` (e.g., \`book: "${exampleBook}"\`) to narrow results to a specific book.`
+    );
+  }
+
+  lines.push("");
+
+  const totalMatching = data.bookFilter ? data.filteredVerses : data.totalVerses;
+
+  if (data.occurrences.length === 0) {
+    if (totalMatching === 0) {
+      lines.push(
+        data.bookFilter
+          ? `No occurrences found in ${data.bookFilter}.`
+          : "No occurrences found."
+      );
+    } else {
+      lines.push(
+        `No occurrences on this page (offset ${data.offset} exceeds ${totalMatching} matching ${pluralize(totalMatching, "verse")}).`
+      );
+    }
+    lines.push("", `Showing 0 of ${totalMatching} ${pluralize(totalMatching, "verse")}`);
+  } else {
+    for (const [i, occ] of data.occurrences.entries()) {
+      const rank = data.offset + i + 1;
+      const versification = occ.unmapped
+        ? ` (${data.source.toUpperCase()} ${occ.sourceChapter}:${occ.sourceVerse}, Hebrew superscription)`
+        : occ.sourceChapter !== occ.chapter || occ.sourceVerse !== occ.verse
+          ? ` (${data.source.toUpperCase()} ${occ.sourceChapter}:${occ.sourceVerse})`
+          : "";
+      const annotations: string[] = [];
+      if (occ.gloss) annotations.push(`gloss: "${occ.gloss}"`);
+      if (occ.matchCount > 1) annotations.push(`${occ.matchCount}×`);
+      const annotationText =
+        annotations.length > 0 ? ` _(${annotations.join("; ")})_` : "";
+      const verseText =
+        occ.text || (occ.unmapped ? "Hebrew superscription (no matching English verse)" : "Verse text unavailable");
+      const refLabel = occ.unmapped
+        ? `${occ.bookName} ${occ.sourceChapter}:${occ.sourceVerse}`
+        : `${occ.bookName} ${occ.chapter}:${occ.verse}`;
+      lines.push(
+        `${rank}. **${refLabel}**${versification} — ${verseText}${annotationText}`
+      );
+    }
+
+    const start = data.offset + 1;
+    const end = data.offset + data.occurrences.length;
+    let footer = `Showing ${start}–${end} of ${totalMatching} ${pluralize(totalMatching, "verse")}`;
+    if (end < totalMatching) {
+      if (end < OCCURRENCES_RESULT_WINDOW) {
+        footer += ` (use \`offset: ${end}\` for more)`;
+      } else {
+        footer += ` (pagination window capped at ${OCCURRENCES_RESULT_WINDOW}; pass \`book\` to narrow results)`;
+      }
+    }
+    lines.push("", footer);
+  }
+
+  if (data.attribution) {
+    lines.push("", data.attribution);
+  }
+
+  return lines.join("\n");
 }
 
 function formatLexiconEntry(entry: LexiconEntry): string {
@@ -790,6 +970,51 @@ Examples: id="G25", id="H7225", ids=["G25", "G2316", "G2889"]`,
       }
 
       return { content: [{ type: "text", text: lines.join("\n\n") }] };
+    }
+  );
+
+  // ===========================================================================
+  // TOOL: Find Word Occurrences
+  // ===========================================================================
+  server.registerTool(
+    "find_word_occurrences",
+    {
+      title: "Find Word Occurrences",
+      description: `Find every verse where a Greek (G*) or Hebrew (H*) Strong's word occurs across Scripture. Returns lexicon summary, total verse/occurrence counts, top book distribution, and paginated verse occurrences with contextual glosses.
+
+Examples: id="G25", id="G25" book="John", id="H7225" translation="web" source="wlc"`,
+      inputSchema: FIND_WORD_OCCURRENCES_SCHEMA,
+      annotations: READ_ONLY_IDEMPOTENT_ANNOTATIONS,
+    },
+    async ({ id, translation, source, book, limit, offset }) => {
+      const normalizedId = normalizeLexiconId(id);
+      if (!normalizedId) {
+        return formatToolError({
+          error: `Invalid Strong's lexicon ID: "${id}". Expected a Greek (e.g., 'G25') or Hebrew (e.g., 'H7225', 'H1254A') Strong's number.`,
+        });
+      }
+
+      const effectiveLimit = limit ?? OCCURRENCES_DEFAULT_LIMIT;
+      const effectiveOffset = offset ?? 0;
+      if (effectiveOffset + effectiveLimit > OCCURRENCES_RESULT_WINDOW) {
+        return formatToolError({
+          error: `offset + limit must not exceed ${OCCURRENCES_RESULT_WINDOW} (got offset=${effectiveOffset}, limit=${effectiveLimit}).`,
+        });
+      }
+
+      const data = await getLexiconOccurrences(fetchApi, normalizedId, {
+        translation: translation ?? OCCURRENCES_DEFAULT_TRANSLATION,
+        source,
+        book,
+        limit: effectiveLimit,
+        offset: effectiveOffset > 0 ? effectiveOffset : undefined,
+      });
+
+      if (isError(data)) {
+        return formatToolError(data, { lexiconId: normalizedId });
+      }
+
+      return { content: [{ type: "text", text: formatLexiconOccurrences(data) }] };
     }
   );
 

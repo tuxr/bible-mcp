@@ -46,6 +46,7 @@ export const SERVER_INFO = {
     "compare_translations",
     "search_bible",
     "lookup_lexicon",
+    "find_word_occurrences",
     "get_random_verse",
     "list_books",
     "list_translations",

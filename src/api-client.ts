@@ -4,6 +4,64 @@ export interface ApiError {
   retryAfterSeconds?: number;
 }
 
+export type LexiconSource = "wlc" | "sblgnt" | "tcgnt";
+
+export interface LexiconEntry {
+  strong: string;
+  lemma: string;
+  language: string;
+  transliteration?: string;
+  pronunciation?: string;
+  partOfSpeech?: string;
+  gloss?: string;
+  definition?: string;
+  occurrences?: number;
+}
+
+export interface LexiconBookCount {
+  bookId: string;
+  bookName: string;
+  verseCount: number;
+  occurrenceCount: number;
+}
+
+export interface LexiconOccurrence {
+  bookId: string;
+  bookName: string;
+  chapter: number;
+  verse: number;
+  sourceChapter: number;
+  sourceVerse: number;
+  text: string;
+  gloss: string;
+  matchCount: number;
+  unmapped?: boolean;
+}
+
+export interface LexiconOccurrencesResponse {
+  entry: LexiconEntry;
+  source: LexiconSource;
+  translation: string;
+  totalVerses: number;
+  totalOccurrences: number;
+  highFrequency: boolean;
+  bookFilter: string | null;
+  filteredVerses: number;
+  limit: number;
+  offset: number;
+  books: LexiconBookCount[];
+  occurrences: LexiconOccurrence[];
+  attribution: string;
+}
+
+export interface LexiconOccurrencesOptions {
+  translation?: string;
+  source?: LexiconSource;
+  book?: string;
+  limit?: number;
+  offset?: number;
+}
+
 export interface BibleApiEnv {
   BIBLE_API?: Fetcher;
   BIBLE_API_URL?: string;
@@ -640,4 +698,50 @@ export function createFetchApi(
 
     return promise;
   };
+}
+
+/**
+ * Normalize a Strong's lexicon ID (e.g., "g0025" → "G25", "h1254a" → "H1254A").
+ * Returns undefined for invalid IDs.
+ */
+export function normalizeLexiconId(raw: string): string | undefined {
+  const match = raw.trim().match(/^(?:([G])0*(\d{1,5})|([H])0*(\d{1,5})([A-Z])?)$/i);
+  if (!match) return undefined;
+  const [prefix, digits, suffix = ""] = match[1]
+    ? [match[1], match[2]!, ""]
+    : [match[3]!, match[4]!, match[5] ?? ""];
+  const numeric = Number.parseInt(digits, 10);
+  if (!Number.isInteger(numeric) || numeric <= 0) return undefined;
+  return `${prefix.toUpperCase()}${numeric}${suffix.toUpperCase()}`;
+}
+
+export function buildLexiconOccurrencesPath(
+  id: string,
+  options: LexiconOccurrencesOptions = {}
+): string {
+  const normalizedId = normalizeLexiconId(id) ?? id.trim().toUpperCase();
+  const params = new URLSearchParams();
+  const translation = options.translation?.trim().toLowerCase();
+  if (translation) params.set("translation", translation);
+  if (options.source) params.set("source", options.source);
+  const book = options.book?.trim();
+  if (book) params.set("book", book);
+  if (options.limit !== undefined) params.set("limit", String(options.limit));
+  if (options.offset !== undefined) params.set("offset", String(options.offset));
+
+  const query = params.toString();
+  return `/lexicon/${encodeURIComponent(normalizedId)}/occurrences${query ? `?${query}` : ""}`;
+}
+
+export function getLexiconOccurrences(
+  fetchApi: FetchApi,
+  id: string,
+  options: LexiconOccurrencesOptions = {},
+  clientIp?: string
+): Promise<LexiconOccurrencesResponse | ApiError> {
+  const path = buildLexiconOccurrencesPath(id, options);
+  const requestOptions: FetchApiRequestOptions | undefined = clientIp
+    ? { clientIp }
+    : undefined;
+  return fetchApi<LexiconOccurrencesResponse>(path, requestOptions);
 }
