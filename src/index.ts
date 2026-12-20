@@ -10,7 +10,7 @@ export interface Env extends BibleApiEnv {
   MCP_RATE_LIMITER?: RateLimit;
 }
 
-export const MCP_RATE_LIMIT_PERIOD_SECONDS = 60;
+const MCP_RATE_LIMIT_PERIOD_SECONDS = 60;
 
 // =============================================================================
 // Favicon SVG - Simple book icon
@@ -30,7 +30,7 @@ const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"
 // =============================================================================
 // Server Info JSON (pre-serialized once per isolate for GET /)
 // =============================================================================
-export const SERVER_INFO = {
+const SERVER_INFO = {
   name: "Lucet Bible MCP",
   version: "2.2.0",
   description:
@@ -60,7 +60,7 @@ const SERVER_INFO_JSON = JSON.stringify(SERVER_INFO, null, 2);
  * Extract the verified end-user client IP set by Cloudflare's edge.
  * Never trusts spoofable headers such as X-Forwarded-For or incoming X-Lucet-Client-IP.
  */
-export function getClientIp(request?: Request): string | undefined {
+function getClientIp(request?: Request): string | undefined {
   const ip = request?.headers.get("cf-connecting-ip")?.trim();
   return ip || undefined;
 }

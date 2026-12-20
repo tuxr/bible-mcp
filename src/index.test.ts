@@ -1,11 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import worker, {
-  getClientIp,
-  MCP_RATE_LIMIT_PERIOD_SECONDS,
-  SERVER_INFO,
-  type Env,
-} from "./index.ts";
+import * as entrypoint from "./index.ts";
+import worker, { type Env } from "./index.ts";
 import { MOCK_WEB_VERSE_RESPONSE } from "./test-helpers.ts";
 
 const mockCtx = {
@@ -35,29 +31,13 @@ function createMcpToolCallRequest(
   });
 }
 
-describe("getClientIp", () => {
-  it("reads only cf-connecting-ip and ignores spoofable forwarding headers", () => {
-    const req = new Request("https://mcp.lucetbible.com/mcp", {
-      headers: {
-        "cf-connecting-ip": " 198.51.100.42 ",
-        "x-forwarded-for": "10.0.0.1",
-        "x-lucet-client-ip": "10.0.0.2",
-      },
-    });
-    assert.equal(getClientIp(req), "198.51.100.42");
-
-    const spoofOnly = new Request("https://mcp.lucetbible.com/mcp", {
-      headers: {
-        "x-forwarded-for": "10.0.0.1",
-        "x-lucet-client-ip": "10.0.0.2",
-      },
-    });
-    assert.equal(getClientIp(spoofOnly), undefined);
-    assert.equal(getClientIp(undefined), undefined);
-  });
-});
-
 describe("Worker entrypoint routes and security headers", () => {
+  it("exports only the Worker handler so workerd can start", () => {
+    // workerd interprets named runtime exports as additional entrypoints.
+    assert.deepEqual(Object.keys(entrypoint), ["default"]);
+    assert.equal(typeof worker.fetch, "function");
+  });
+
   it("serves server info JSON at / with X-Content-Type-Options: nosniff", async () => {
     const res = await worker.fetch(
       new Request("https://mcp.lucetbible.com/"),
@@ -69,7 +49,14 @@ describe("Worker entrypoint routes and security headers", () => {
     assert.equal(res.headers.get("Content-Type"), "application/json");
     assert.equal(res.headers.get("Cache-Control"), "public, max-age=3600");
     assert.equal(res.headers.get("X-Content-Type-Options"), "nosniff");
-    assert.deepEqual(await res.json(), SERVER_INFO);
+    const info = (await res.json()) as {
+      name: string; mcp_endpoint: string; tools: string[]; prompts: string[];
+    };
+    assert.equal(info.name, "Lucet Bible MCP");
+    assert.equal(info.mcp_endpoint, "/mcp");
+    assert.equal(info.tools.length, 11);
+    assert.ok(info.tools.includes("read_bible"));
+    assert.equal(info.prompts.length, 3);
   });
 
   it("serves favicon SVG at /favicon.svg and /favicon.ico with nosniff", async () => {
@@ -133,7 +120,7 @@ describe("Worker /mcp edge rate limiting", () => {
         "get_random_verse",
         {},
         {
-          "cf-connecting-ip": "203.0.113.7",
+          "cf-connecting-ip": " 203.0.113.7 ",
           "x-forwarded-for": "10.0.0.99",
         }
       ),
@@ -143,10 +130,7 @@ describe("Worker /mcp edge rate limiting", () => {
 
     assert.equal(res.status, 429);
     assert.equal(res.headers.get("Content-Type"), "application/json");
-    assert.equal(
-      res.headers.get("Retry-After"),
-      String(MCP_RATE_LIMIT_PERIOD_SECONDS)
-    );
+    assert.equal(res.headers.get("Retry-After"), "60");
     assert.equal(res.headers.get("Cache-Control"), "no-store");
     assert.equal(res.headers.get("X-Content-Type-Options"), "nosniff");
     assert.deepEqual(seenKeys, ["203.0.113.7"]);
@@ -171,7 +155,7 @@ describe("Worker /mcp edge rate limiting", () => {
       createMcpToolCallRequest(
         "get_random_verse",
         {},
-        { "x-forwarded-for": "10.0.0.99" }
+        { "x-forwarded-for": "10.0.0.99", "x-lucet-client-ip": "10.0.0.2" }
       ),
       env,
       mockCtx

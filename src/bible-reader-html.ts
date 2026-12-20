@@ -14,14 +14,13 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
     * { margin: 0; padding: 0; box-sizing: border-box; }
 
     :root {
-      --bg-card: #16213e;
-      --bg-menu: #0d1117;
-      --bg-menu-item: #161b22;
-      --text: #e6edf3;
-      --text-muted: #8b949e;
-      --accent: #58a6ff;
+      --bg-card: #141414;
+      --bg-menu: #262625;
+      --bg-menu-item: #363532;
+      --text: #eeede9;
+      --text-muted: #b7b6b0;
       --jesus: #ff7b72;
-      --border: #30363d;
+      --border: #44433f;
     }
 
     body {
@@ -32,28 +31,38 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
     }
 
     body.light {
-      --bg-card: #f6f8fa;
-      --bg-menu: #ffffff;
-      --bg-menu-item: #f0f3f6;
-      --text: #1f2328;
-      --text-muted: #656d76;
-      --accent: #0969da;
+      --bg-card: #faf9f6;
+      --bg-menu: #eeece7;
+      --bg-menu-item: #fffefa;
+      --text: #252421;
+      --text-muted: #66655f;
       --jesus: #cf222e;
-      --border: #d0d7de;
+      --border: #dfdcd4;
     }
 
+    button, input {
+      min-height: 2.75rem;
+      font-family: inherit;
+    }
+
+    button { overflow-wrap: anywhere; }
+    button:focus-visible, input:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
+
+    .menu-btn, .close-btn, .copy-btn { min-width: 2.75rem; flex: none; }
 
     .card {
       background: var(--bg-card);
       border: 1px solid var(--border);
       border-radius: 12px;
-      padding: 1.5rem;
+      padding: clamp(1rem, 4vw, 1.5rem);
+      overflow-wrap: anywhere;
       max-width: 700px;
       margin: 0 auto;
     }
 
     .header {
-      display: flex;
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr);
       align-items: center;
       margin-bottom: 1rem;
       gap: 0.75rem;
@@ -66,59 +75,63 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
       color: var(--text-muted);
       border-radius: 6px;
       cursor: pointer;
-      transition: all 0.15s;
+      transition: color 150ms, border-color 150ms, background-color 150ms;
       flex-shrink: 0;
     }
 
     .menu-btn:hover {
-      color: var(--accent);
-      border-color: var(--accent);
+      color: var(--text);
+      border-color: var(--text);
     }
 
     .reference {
-      font-size: 1.25rem;
-      font-weight: 600;
-      color: var(--accent);
-      flex: 1;
+      font: 500 1.5rem/1.15 Georgia, serif;
+      letter-spacing: -0.025em;
+      text-wrap: balance;
     }
 
     .translation-toggle {
-      display: flex;
+      grid-column: 1 / -1;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
       gap: 0.25rem;
       background: var(--bg-menu);
-      border-radius: 6px;
+      border-radius: 12px;
       padding: 0.25rem;
-      flex-shrink: 0;
-      flex-wrap: wrap;
-      justify-content: flex-end;
+    }
+
+    @media (min-width: 34rem) {
+      .translation-toggle { grid-template-columns: repeat(6, minmax(0, 1fr)); }
     }
 
     .translation-toggle.loading,
     .translation-toggle.error {
+      display: block;
       padding: 0.375rem 0.75rem;
-      font-size: 0.75rem;
+      font-size: 0.875rem;
       color: var(--text-muted);
     }
 
     .translation-toggle.error {
-      color: #f85149;
+      color: var(--jesus);
     }
 
     .translation-btn {
-      padding: 0.375rem 0.75rem;
+      padding: 0.25rem;
+      min-width: 0;
       border: none;
       background: transparent;
       color: var(--text-muted);
-      border-radius: 4px;
+      border-radius: 8px;
       cursor: pointer;
       font-size: 0.8rem;
       font-weight: 500;
-      transition: all 0.15s;
+      transition: color 150ms, border-color 150ms, background-color 150ms;
     }
 
     .translation-btn.active {
-      background: var(--accent);
-      color: white;
+      background: var(--text);
+      color: var(--bg-card);
     }
 
     .translation-btn:hover:not(.active) {
@@ -126,8 +139,7 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
     }
 
     .verses {
-      line-height: 1.8;
-      font-size: 1.05rem;
+      font: 1.125rem/1.7 Georgia, "Times New Roman", serif;
       margin: 1rem 0;
     }
 
@@ -144,9 +156,8 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
     }
 
     .verse-num {
-      color: var(--accent);
-      font-size: 0.75rem;
-      font-weight: 600;
+      color: var(--text-muted);
+      font: 500 0.75rem/1 system-ui, sans-serif;
       vertical-align: super;
       margin-right: 0.25rem;
       unicode-bidi: isolate;
@@ -164,6 +175,7 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
 
     .nav-bar {
       display: flex;
+      flex-wrap: wrap;
       justify-content: space-between;
       align-items: center;
       margin-top: 1rem;
@@ -172,9 +184,25 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
       gap: 0.5rem;
     }
 
+    .nav-actions {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.5rem;
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    @media (max-width: 34rem) {
+      .nav-actions { flex-basis: 100%; order: 1; }
+      .nav-bar > .nav-btn { flex: 1 1 0; }
+    }
+
     .nav-btn {
       display: flex;
       align-items: center;
+      justify-content: center;
+      min-width: 0;
       gap: 0.5rem;
       padding: 0.5rem 1rem;
       border: 1px solid var(--border);
@@ -183,12 +211,12 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
       border-radius: 6px;
       cursor: pointer;
       font-size: 0.9rem;
-      transition: all 0.15s;
+      transition: color 150ms, border-color 150ms, background-color 150ms;
     }
 
     .nav-btn:hover:not(:disabled) {
-      border-color: var(--accent);
-      color: var(--accent);
+      border-color: var(--text);
+      color: var(--text);
     }
 
     .nav-btn:disabled {
@@ -209,12 +237,12 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
       color: var(--text-muted);
       border-radius: 6px;
       cursor: pointer;
-      transition: all 0.15s;
+      transition: color 150ms, border-color 150ms, background-color 150ms;
     }
 
     .copy-btn:hover {
-      color: var(--accent);
-      border-color: var(--accent);
+      color: var(--text);
+      border-color: var(--text);
     }
 
     .loading {
@@ -224,10 +252,19 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
     }
 
     .error {
-      color: #f85149;
+      color: var(--jesus);
       text-align: center;
       padding: 1rem;
     }
+
+    .reader-message {
+      margin-top: 0.75rem;
+      font-size: 0.875rem;
+      line-height: 1.5;
+      color: var(--text-muted);
+    }
+
+    .reader-message:empty { display: none; }
 
     .error button {
       margin-top: 0.5rem;
@@ -241,33 +278,34 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
     }
 
     .error button:hover {
-      border-color: var(--accent);
-      color: var(--accent);
+      border-color: var(--text);
+      color: var(--text);
     }
 
     /* Menu - slide-in side panel */
     .menu-backdrop {
-      display: none;
       position: fixed;
-      top: 0;
-      left: 0;
-      right: 0;
-      bottom: 0;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      max-width: none;
+      max-height: none;
+      border: 0;
+      color: inherit;
       background: transparent;
-      z-index: 100;
+      overscroll-behavior: contain;
     }
 
-    .menu-backdrop.open {
-      display: block;
-    }
+    .menu-backdrop:not([open]) { pointer-events: none; }
+    .menu-backdrop::backdrop { background: rgb(0 0 0 / 24%); }
 
     .menu-panel {
       position: fixed;
       top: 0.5rem;
       left: 0.5rem;
       bottom: 0.5rem;
-      width: 300px;
-      max-width: calc(85vw - 1rem);
+      width: 22rem;
+      max-width: calc(100% - 1rem);
       background: var(--bg-menu);
       border: 1px solid var(--border);
       border-radius: 12px;
@@ -275,12 +313,22 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
       z-index: 101;
       display: flex;
       flex-direction: column;
-      transform: translateX(calc(-100% - 1rem));
-      transition: transform 0.2s ease-out;
+      overflow-wrap: anywhere;
     }
 
-    .menu-backdrop.open .menu-panel {
-      transform: translateX(0);
+    @media (prefers-reduced-motion: no-preference) {
+      .menu-backdrop {
+        transition: display 180ms allow-discrete, overlay 180ms allow-discrete;
+      }
+      .menu-panel { transition: transform 180ms ease-out; }
+      .menu-backdrop:not([open]) .menu-panel { transform: translateX(calc(-100% - 1rem)); }
+      @starting-style {
+        .menu-backdrop[open] .menu-panel { transform: translateX(calc(-100% - 1rem)); }
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .card *, .menu-panel * { transition: none !important; }
     }
 
     .menu-header {
@@ -295,7 +343,7 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
       flex: 1;
       font-size: 1.1rem;
       font-weight: 600;
-      color: var(--accent);
+      color: var(--text);
     }
 
     .close-btn {
@@ -305,12 +353,12 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
       color: var(--text-muted);
       cursor: pointer;
       border-radius: 6px;
-      transition: all 0.15s;
+      transition: color 150ms, border-color 150ms, background-color 150ms;
     }
 
     .close-btn:hover {
-      color: var(--accent);
-      border-color: var(--accent);
+      color: var(--text);
+      border-color: var(--text);
     }
 
     .search-box {
@@ -318,23 +366,37 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
       border-bottom: 1px solid var(--border);
     }
 
-    .search-input {
-      width: 100%;
-      padding: 0.5rem 0.75rem;
-      border: 1px solid var(--border);
-      border-radius: 6px;
+    .search-field {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      padding-inline: 1rem;
+      border-radius: 0.625rem;
       background: var(--bg-menu-item);
+      color: var(--text-muted);
+      cursor: text;
+    }
+
+    .search-field svg { flex: none; }
+    .search-input {
+      min-width: 0;
+      min-height: 2.75rem;
+      width: 100%;
+      padding: 0;
+      border: 0;
+      background: transparent;
       color: var(--text);
-      font-size: 0.9rem;
+      font: 400 1rem/1.5 system-ui, sans-serif;
     }
 
     .search-input::placeholder {
       color: var(--text-muted);
     }
 
-    .search-input:focus {
-      outline: none;
-      border-color: var(--accent);
+    .search-field:focus-within { outline: 2px solid var(--text); outline-offset: 2px; }
+    .search-field .search-input:focus { outline: none; }
+    @media (forced-colors: active) {
+      .search-field { border: 1px solid CanvasText; }
     }
 
     .visually-hidden {
@@ -352,6 +414,7 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
     .book-list {
       flex: 1;
       overflow-y: auto;
+      overscroll-behavior: contain;
       padding: 0.5rem 0;
     }
 
@@ -431,29 +494,43 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
       display: none;
       padding: 0.5rem 1.25rem 0.75rem;
       background: var(--bg-menu-item);
-      flex-wrap: wrap;
+      grid-template-columns: repeat(auto-fit, minmax(2.75rem, 1fr));
       gap: 0.375rem;
     }
 
-    .chapter-grid.expanded {
+    .chapter-grid.expanded { display: grid; }
+
+    .chapter-ranges {
+      grid-column: 1 / -1;
       display: flex;
+      flex-wrap: wrap;
+      gap: 0.25rem;
     }
 
+    .chapter-ranges button {
+      flex: 1 1 4.75rem;
+      border: none;
+      border-radius: 0.5rem;
+      background: transparent;
+      color: var(--text-muted);
+      cursor: pointer;
+    }
+
+    .chapter-ranges [aria-pressed="true"] { color: var(--bg-card); background: var(--text); }
+
     .chapter-btn {
-      width: 2rem;
-      height: 2rem;
       border: 1px solid var(--border);
       background: var(--bg-menu);
       color: var(--text);
       border-radius: 4px;
       cursor: pointer;
       font-size: 0.8rem;
-      transition: all 0.1s;
+      transition: border-color 100ms;
     }
 
     .chapter-btn:hover {
-      border-color: var(--accent);
-      color: var(--accent);
+      border-color: var(--text);
+      color: var(--text);
     }
 
     .no-results {
@@ -468,23 +545,28 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
     <div id="content" class="loading">Loading...</div>
   </div>
 
-  <div class="menu-backdrop" id="menuBackdrop">
+  <dialog class="menu-backdrop" id="menuBackdrop" aria-labelledby="menuHeading">
     <div class="menu-panel" id="menuPanel">
       <div class="menu-header">
-        <h2>Books of the Bible</h2>
+        <h2 id="menuHeading">Books of the Bible</h2>
         <button class="close-btn" id="closeMenuBtn" aria-label="Close menu">
           <svg width="20" height="20" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M3.72 3.72a.75.75 0 0 1 1.06 0L8 6.94l3.22-3.22a.75.75 0 1 1 1.06 1.06L9.06 8l3.22 3.22a.75.75 0 1 1-1.06 1.06L8 9.06l-3.22 3.22a.75.75 0 0 1-1.06-1.06L6.94 8 3.72 4.78a.75.75 0 0 1 0-1.06Z"/></svg>
         </button>
       </div>
       <div class="search-box">
-        <label class="visually-hidden" for="bookSearch">Search books</label>
-        <input type="text" class="search-input" id="bookSearch" placeholder="Search books...">
+        <label class="search-field" for="bookSearch">
+          <svg width="17" height="17" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.65" stroke-linecap="round" aria-hidden="true">
+            <path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6"/>
+          </svg>
+          <span class="visually-hidden">Search books</span>
+          <input type="search" class="search-input" id="bookSearch" placeholder="Search books">
+        </label>
       </div>
       <div class="book-list" id="bookList">
         <div class="loading">Loading books...</div>
       </div>
     </div>
-  </div>
+  </dialog>
 
   <script type="module">
     import { App } from "https://unpkg.com/@modelcontextprotocol/ext-apps@1.0.1/dist/src/app-with-deps.js";
@@ -531,6 +613,8 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
     function buildTranslationToggle() {
       const toggleDiv = document.createElement("div");
       toggleDiv.className = "translation-toggle";
+      toggleDiv.setAttribute("role", "group");
+      toggleDiv.setAttribute("aria-label", "Translation");
 
       if (translationsLoading && !(translationsCache?.length > 0)) {
         toggleDiv.classList.add("loading");
@@ -564,6 +648,7 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
         btn.className = "translation-btn" + (currentTranslation === t.id ? " active" : "");
         btn.textContent = translationButtonLabel(t);
         btn.title = t.name || t.id;
+        btn.setAttribute("aria-pressed", String(currentTranslation === t.id));
         btn.addEventListener("click", () => switchTranslation(t.id));
         toggleDiv.appendChild(btn);
       }
@@ -601,12 +686,14 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
       menuBtn.className = "menu-btn";
       menuBtn.title = "Browse books";
       menuBtn.setAttribute("aria-label", "Browse books");
+      menuBtn.setAttribute("aria-haspopup", "dialog");
       menuBtn.innerHTML = '<svg width="18" height="18" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M1 2.75A.75.75 0 0 1 1.75 2h12.5a.75.75 0 0 1 0 1.5H1.75A.75.75 0 0 1 1 2.75Zm0 5A.75.75 0 0 1 1.75 7h12.5a.75.75 0 0 1 0 1.5H1.75A.75.75 0 0 1 1 7.75ZM1.75 12h12.5a.75.75 0 0 1 0 1.5H1.75a.75.75 0 0 1 0-1.5Z"/></svg>';
       menuBtn.addEventListener("click", openMenu);
       header.appendChild(menuBtn);
 
-      const refSpan = document.createElement("span");
+      const refSpan = document.createElement("h1");
       refSpan.className = "reference";
+      refSpan.tabIndex = -1;
       refSpan.textContent = reference;
       header.appendChild(refSpan);
 
@@ -654,14 +741,14 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
         prevBtn.textContent = navigation.previous
           ? "← " + navigation.previous.book + " " + navigation.previous.chapter
           : "← Previous";
-        prevBtn.addEventListener("click", () => {
-          if (navigation.previous) loadReference(navigation.previous.book + " " + navigation.previous.chapter);
+        prevBtn.dataset.turn = "previous";
+        prevBtn.addEventListener("click", (event) => {
+          if (navigation.previous) loadReference(navigation.previous.book + " " + navigation.previous.chapter,
+            currentTranslation, event.detail === 0 ? "previous" : null);
         });
 
         const middleContainer = document.createElement("div");
-        middleContainer.style.display = "flex";
-        middleContainer.style.gap = "0.5rem";
-        middleContainer.style.alignItems = "center";
+        middleContainer.className = "nav-actions";
 
         if (hasNavigatedAway) {
           const resetBtn = document.createElement("button");
@@ -686,8 +773,10 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
         nextBtn.textContent = navigation.next
           ? navigation.next.book + " " + navigation.next.chapter + " →"
           : "Next →";
-        nextBtn.addEventListener("click", () => {
-          if (navigation.next) loadReference(navigation.next.book + " " + navigation.next.chapter);
+        nextBtn.dataset.turn = "next";
+        nextBtn.addEventListener("click", (event) => {
+          if (navigation.next) loadReference(navigation.next.book + " " + navigation.next.chapter,
+            currentTranslation, event.detail === 0 ? "next" : null);
         });
 
         navBar.appendChild(prevBtn);
@@ -713,7 +802,10 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
         navBar.appendChild(copyBtn);
       }
 
-      contentEl.replaceChildren(header, versesDiv, navBar);
+      const status = document.createElement("p");
+      status.className = "reader-message";
+      status.setAttribute("role", "status");
+      contentEl.replaceChildren(header, status, versesDiv, navBar);
     }
 
     // Retry helper for cold start resilience
@@ -732,37 +824,59 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
       throw lastError;
     }
 
-    async function loadReference(reference) {
-      contentEl.innerHTML = '<div class="loading">Loading...</div>';
+    // Leave the current text and edition usable if the target is unavailable.
+    let requestId = 0;
+    async function loadReference(reference, translation = currentTranslation, turn = null) {
+      const request = ++requestId;
+      const status = contentEl.querySelector(".reader-message");
+      if (status) status.textContent = "Opening " + reference + "…";
+      const offerRetry = (message) => {
+        if (request !== requestId || !status) return;
+        status.textContent = message + " ";
+        const retryBtn = document.createElement("button");
+        retryBtn.className = "nav-btn";
+        retryBtn.textContent = "Retry";
+        retryBtn.addEventListener("click", () => loadReference(reference, translation, turn));
+        status.appendChild(retryBtn);
+      };
       try {
         const result = await withRetry(async () => {
           return await app.callServerTool({
             name: "read_bible",
-            arguments: { reference, translation: currentTranslation }
+            arguments: { reference, translation }
           });
         });
-        if (result.structuredContent) {
-          currentData = result.structuredContent;
-          render();
+        if (request !== requestId) return;
+        const next = result.structuredContent;
+        // Tool errors resolve normally. A timeout, rate limit or outage says
+        // nothing about the passage's availability in the chosen edition.
+        if (next?.retryable || (result.isError && !next?.error)) {
+          offerRetry(next?.error || "Could not open " + reference + ".");
+          return;
         }
-      } catch (err) {
-        const errorDiv = document.createElement("div");
-        errorDiv.className = "error";
-        errorDiv.textContent = "Failed to load passage. ";
-        const retryBtn = document.createElement("button");
-        retryBtn.textContent = "Retry";
-        retryBtn.addEventListener("click", () => loadReference(reference));
-        errorDiv.appendChild(retryBtn);
-        contentEl.replaceChildren(errorDiv);
+        if (!hasReaderVerses(next) || !next.verses.length || next.error || result.isError) {
+          if (status) status.textContent = reference + " is unavailable in " + translation.toUpperCase() + ". Choose another passage or translation.";
+          return;
+        }
+        currentData = next;
+        currentTranslation = next.translation?.id || translation;
+        render();
+        const control = turn && contentEl.querySelector('[data-turn="' + turn + '"]:enabled');
+        (control || contentEl.querySelector(".reference"))?.focus();
+      } catch {
+        offerRetry("Could not open " + reference + ".");
       }
     }
 
-    async function switchTranslation(translation) {
-      if (translation === currentTranslation) return;
-      currentTranslation = translation;
-      if (currentData?.reference) {
-        loadReference(currentData.reference);
+    function switchTranslation(translation) {
+      if (translation === currentTranslation) {
+        // Choosing the visible edition cancels an earlier pending change.
+        requestId++;
+        const status = contentEl.querySelector(".reader-message");
+        if (status) status.textContent = "";
+        return;
       }
+      if (currentData?.reference) return loadReference(currentData.reference, translation);
     }
 
     function copyVerses(btn) {
@@ -802,26 +916,26 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
         translationsError = err?.message || "Failed to load translations";
       } finally {
         translationsLoading = false;
-        if (currentData && !currentData.error) {
-          render();
-        }
+        contentEl.querySelector(".translation-toggle")?.replaceWith(buildTranslationToggle());
       }
     }
 
     // Menu functions
-    async function openMenu() {
-      menuBackdrop.classList.add("open");
+    async function openMenu(event) {
       bookSearchEl.value = "";
-      setTimeout(() => bookSearchEl.focus(), 100);
+      expandedBook = null;
+      // A touch reader can browse without the keyboard covering the books.
+      bookSearchEl.autofocus = event.detail === 0 || window.matchMedia("(pointer: fine)").matches;
+      menuBackdrop.showModal();
       if (!bookListCache) {
         await loadBookList();
+      } else {
+        renderBookList();
       }
-      renderBookList();
     }
 
     function closeMenu() {
-      menuBackdrop.classList.remove("open");
-      expandedBook = null;
+      menuBackdrop.close();
     }
 
     async function loadBookList() {
@@ -835,13 +949,16 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
         });
         // Parse the text response to extract book data
         const text = result.content?.[0]?.text || "";
-        bookListCache = parseBookList(text);
-        renderBookList();
+        const books = parseBookList(text);
+        if (!Object.values(books).some(group => group.length)) throw Error("No books");
+        bookListCache = books;
+        if (menuBackdrop.open) renderBookList(bookSearchEl.value);
       } catch (err) {
         const errorDiv = document.createElement("div");
         errorDiv.className = "error";
         errorDiv.textContent = "Failed to load books. ";
         const retryBtn = document.createElement("button");
+        retryBtn.className = "nav-btn";
         retryBtn.textContent = "Retry";
         retryBtn.addEventListener("click", () => loadBookList());
         errorDiv.appendChild(retryBtn);
@@ -870,6 +987,51 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
         }
       }
       return books;
+    }
+
+    // Only create cells for the open book and at most one screen of chapters.
+    function showChapters(row, grid) {
+      const count = Number(row.dataset.chapters);
+      const name = row.dataset.name;
+      const ranges = document.createElement("div");
+      ranges.className = "chapter-ranges";
+
+      function showRange(first) {
+        grid.replaceChildren();
+        if (count > 30) {
+          for (const button of ranges.children) {
+            button.setAttribute("aria-pressed", String(Number(button.dataset.first) === first));
+          }
+          grid.appendChild(ranges);
+        }
+        for (let i = first; i <= Math.min(count, first + 29); i++) {
+          const chapter = document.createElement("button");
+          chapter.className = "chapter-btn";
+          chapter.textContent = String(i);
+          chapter.setAttribute("aria-label", name + " " + i);
+          chapter.addEventListener("click", () => {
+            closeMenu();
+            loadReference(name + " " + i);
+          });
+          grid.appendChild(chapter);
+        }
+      }
+
+      if (count > 30) {
+        ranges.setAttribute("role", "group");
+        ranges.setAttribute("aria-label", "Chapter range");
+        for (let first = 1; first <= count; first += 30) {
+          const range = document.createElement("button");
+          range.textContent = first + "–" + Math.min(count, first + 29);
+          range.dataset.first = String(first);
+          range.addEventListener("click", () => {
+            showRange(first);
+            range.focus({ preventScroll: true });
+          });
+          ranges.appendChild(range);
+        }
+      }
+      showRange(1);
     }
 
     function renderBookList(filter = "") {
@@ -911,9 +1073,6 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
           html += '<span class="book-chapters-count">' + chapterCount + ' ch</span>';
           html += '</button>';
           html += '<div class="chapter-grid' + (isExpanded ? ' expanded' : '') + '" id="book-chapters-' + safeId + '" data-book-chapters="' + safeId + '">';
-          for (let i = 1; i <= chapterCount; i++) {
-            html += '<button class="chapter-btn" data-book-name="' + safeName + '" data-chapter="' + i + '">' + i + '</button>';
-          }
           html += '</div>';
         }
 
@@ -944,6 +1103,8 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
       });
 
       bookListEl.querySelectorAll(".book-row").forEach(el => {
+        const grid = el.nextElementSibling;
+        if (grid.classList.contains("expanded")) showChapters(el, grid);
         el.addEventListener("click", () => {
           const bookId = el.dataset.book;
           const wasExpanded = expandedBook === bookId;
@@ -953,14 +1114,17 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
             const expandedBookEl = findByDataset(bookListEl, ".book-row", "book", expandedBook);
             expandedBookEl?.classList.remove("expanded");
             expandedBookEl?.setAttribute("aria-expanded", "false");
-            findByDataset(bookListEl, ".chapter-grid", "bookChapters", expandedBook)?.classList.remove("expanded");
+            const oldGrid = expandedBookEl?.nextElementSibling;
+            oldGrid?.classList.remove("expanded");
+            oldGrid?.replaceChildren();
           }
 
           // Expand new (if different)
           if (!wasExpanded) {
             el.classList.add("expanded");
             el.setAttribute("aria-expanded", "true");
-            findByDataset(bookListEl, ".chapter-grid", "bookChapters", bookId)?.classList.add("expanded");
+            grid.classList.add("expanded");
+            showChapters(el, grid);
             expandedBook = bookId;
           } else {
             el.setAttribute("aria-expanded", "false");
@@ -969,15 +1133,6 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
         });
       });
 
-      bookListEl.querySelectorAll(".chapter-btn").forEach(el => {
-        el.addEventListener("click", (e) => {
-          e.stopPropagation();
-          const bookName = el.dataset.bookName;
-          const chapter = el.dataset.chapter;
-          closeMenu();
-          loadReference(bookName + " " + chapter);
-        });
-      });
     }
 
     // Event listeners
@@ -988,15 +1143,10 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
     bookSearchEl.addEventListener("input", (e) => {
       renderBookList(e.target.value);
     });
-    // ESC key closes menu
-    document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && menuBackdrop.classList.contains("open")) {
-        closeMenu();
-      }
-    });
 
     app.ontoolresult = (result) => {
       if (result.structuredContent) {
+        requestId++;
         currentData = result.structuredContent;
         currentTranslation = result.structuredContent.translation?.id || currentTranslation || "web";
         if (!initialReference) {

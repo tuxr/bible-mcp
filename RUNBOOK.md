@@ -69,7 +69,7 @@ npx wrangler deploy --dry-run
 
 Run against `https://mcp.lucetbible.com`:
 
-- `GET /` → returns `version: "2.2.0"` and all 9 tools.
+- `GET /` → returns `version: "2.2.0"` and all 11 tools.
 - `list_translations` → lists all 6 editions (`WEB`, `KJV`, `BSB`, `WLC`, `TCGNT`, `SBLGNT`).
 - `compare_translations` (`"John 3:16"`, `["bsb", "web", "kjv", "sblgnt"]`) → returns parallel comparison.
 - `lookup_lexicon` (`id: "G25"`) → returns `ἀγαπάω` entry with gloss and definition.
