@@ -24,7 +24,7 @@ const expectedMcpError = {
 
 const expectedMcpAppError = {
   ...expectedMcpError,
-  structuredContent: { error: RATE_LIMIT_MESSAGE },
+  structuredContent: { error: RATE_LIMIT_MESSAGE, retryable: true },
 };
 
 const TOOLS_WITH_TRANSLATION = [

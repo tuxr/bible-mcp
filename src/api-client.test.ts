@@ -309,6 +309,14 @@ describe("formatToolError", () => {
     });
   });
 
+  it("exposes a retry hint only to the embedded app for transient failures", () => {
+    const failure = { error: GENERIC_TIMEOUT, retryable: true };
+    const app = formatToolError(failure, { reference: "John 3" }, { includeStructuredContent: true });
+    assert.ok("structuredContent" in app);
+    assert.deepEqual(app.structuredContent, { error: GENERIC_TIMEOUT, retryable: true });
+    assert.equal("structuredContent" in formatToolError(failure), false);
+  });
+
   it("includes structured content for MCP apps", () => {
     assert.deepEqual(
       formatToolError(
@@ -703,7 +711,7 @@ describe("createFetchApi rate-limit retries", () => {
     const result = await fetchApi("/test");
 
     assert.equal(callCount, 2);
-    assert.deepEqual(result, { error: GENERIC_UNREACHABLE });
+    assert.deepEqual(result, { error: GENERIC_UNREACHABLE, retryable: true });
   });
 });
 
@@ -715,7 +723,7 @@ describe("createFetchApi", () => {
 
     const result = await fetchApi("/test");
 
-    assert.deepEqual(result, { error: "Unable to reach Bible API" });
+    assert.deepEqual(result, { error: "Unable to reach Bible API", retryable: true });
   });
 
   it("returns a friendly rate-limit error with Retry-After seconds", async () => {
@@ -850,6 +858,7 @@ describe("createFetchApi", () => {
 
     assert.deepEqual(result, {
       error: GENERIC_EMPTY_RESPONSE,
+      retryable: true,
     });
   });
 
@@ -867,6 +876,7 @@ describe("createFetchApi", () => {
 
     assert.deepEqual(result, {
       error: GENERIC_EMPTY_RESPONSE,
+      retryable: true,
     });
   });
 
@@ -882,7 +892,7 @@ describe("createFetchApi", () => {
 
     const result = await fetchApi("/test");
 
-    assert.deepEqual(result, { error: GENERIC_INVALID_RESPONSE });
+    assert.deepEqual(result, { error: GENERIC_INVALID_RESPONSE, retryable: true });
     if (isApiError(result)) {
       assert.doesNotMatch(result.error, /\{invalid/);
       assert.doesNotMatch(result.error, /HTTP \d+/);
@@ -962,7 +972,7 @@ describe("createFetchApi", () => {
 
     const result = await fetchApi("/test");
 
-    assert.deepEqual(result, { error: GENERIC_INVALID_RESPONSE });
+    assert.deepEqual(result, { error: GENERIC_INVALID_RESPONSE, retryable: true });
   });
 
   it("returns friendly errors for malformed JSON on 5xx responses", async () => {
@@ -977,12 +987,21 @@ describe("createFetchApi", () => {
 
     const result = await fetchApi("/test");
 
-    assert.deepEqual(result, { error: GENERIC_UNAVAILABLE });
+    assert.deepEqual(result, { error: GENERIC_UNAVAILABLE, retryable: true });
     if (isApiError(result)) {
       assert.doesNotMatch(result.error, /\{invalid/);
       assert.doesNotMatch(result.error, /HTTP 500/);
     }
   });
+
+  for (const status of [408, 503]) {
+    it(`marks a JSON HTTP ${status} error as retryable without guessing from the message`, async () => {
+      const fetchApi = createTestFetchApi(async () =>
+        mockResponse({ ok: false, status, statusText: "Unavailable", body: '{"error":"Busy"}' })
+      );
+      assert.deepEqual(await fetchApi("/test"), { error: "Busy", retryable: true });
+    });
+  }
 
   it("returns API-provided JSON error strings on non-2xx responses", async () => {
     const fetchApi = createTestFetchApi(async () =>
@@ -1058,7 +1077,7 @@ describe("createFetchApi", () => {
 
     const result = await fetchApi("/test");
 
-    assert.deepEqual(result, { error: "Failed to read API response" });
+    assert.deepEqual(result, { error: "Failed to read API response", retryable: true });
   });
 });
 
@@ -1284,7 +1303,7 @@ describe("createFetchApi client IP forwarding and upstream timeout", () => {
     });
 
     const result = await fetchApi("/random");
-    assert.deepEqual(result, { error: GENERIC_TIMEOUT });
+    assert.deepEqual(result, { error: GENERIC_TIMEOUT, retryable: true });
   });
 });
 

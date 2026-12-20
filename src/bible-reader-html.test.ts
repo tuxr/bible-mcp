@@ -47,8 +47,16 @@ describe("hasReaderVerses", () => {
 });
 
 describe("Bible reader accessibility markup", () => {
+  it("gives the edition grid a full row, active state and reduced-motion treatment", () => {
+    assert.match(BIBLE_READER_HTML, /\.translation-toggle\s*\{[^}]*grid-column: 1 \/ -1;[^}]*repeat\(3, minmax\(0, 1fr\)\)/);
+    assert.match(BIBLE_READER_HTML, /btn\.setAttribute\("aria-pressed", String\(currentTranslation === t\.id\)\)/);
+    assert.match(BIBLE_READER_HTML, /<dialog[^>]+aria-labelledby="menuHeading"/);
+    assert.match(BIBLE_READER_HTML, /prefers-reduced-motion: reduce/);
+  });
+
   it("labels the book search field and uses semantic browse controls", () => {
-    assert.match(BIBLE_READER_HTML, /<label class="visually-hidden" for="bookSearch">Search books<\/label>/);
+    assert.match(BIBLE_READER_HTML, /<label class="search-field" for="bookSearch">[\s\S]*?<span class="visually-hidden">Search books<\/span>/);
+    assert.doesNotMatch(BIBLE_READER_HTML, /<input[^>]+id="bookSearch"[^>]+autofocus/);
     assert.match(BIBLE_READER_HTML, /<button type="button" class="testament-header"[\s\S]*?aria-expanded="true" aria-controls=/);
     assert.match(BIBLE_READER_HTML, /<button type="button" class="book-row[\s\S]*?aria-label="Show chapters for [\s\S]*?aria-expanded=/);
     assert.match(BIBLE_READER_HTML, /expandedBookEl\?\.setAttribute\("aria-expanded", "false"\)/);
@@ -66,6 +74,159 @@ describe("Bible reader accessibility markup", () => {
     assert.match(BIBLE_READER_HTML, /segmentSpan\.textContent = segment\.text/);
     assert.match(BIBLE_READER_HTML, /--jesus: #ff7b72/);
     assert.match(BIBLE_READER_HTML, /--jesus: #cf222e/);
+  });
+});
+
+describe("embedded chapter picker", () => {
+  class Cell {
+    children: Cell[] = [];
+    textContent = "";
+    dataset: Record<string, string> = {};
+    attrs: Record<string, string> = {};
+    click = () => {};
+    appendChild(child: Cell) { this.children.push(child); }
+    replaceChildren() { this.children = []; }
+    setAttribute(key: string, value: string) { this.attrs[key] = value; }
+    addEventListener(action: string, handler: () => void) { if (action === "click") this.click = handler; }
+    focus() {}
+  }
+
+  function gridFor(chapters: number) {
+    const grid = new Cell();
+    const opened: string[] = [];
+    const fn = BIBLE_READER_HTML.match(/    function showChapters\(row, grid\) \{[\s\S]+?\n    \}/)?.[0];
+    assert.ok(fn);
+    vm.runInNewContext(fn + "\nshowChapters(row, grid);", {
+      document: { createElement: () => new Cell() },
+      row: { dataset: { name: "Psalms", chapters: String(chapters) } },
+      grid,
+      closeMenu() {},
+      loadReference: (ref: string) => opened.push(ref),
+    });
+    return { grid, opened };
+  }
+
+  it("limits long books to 30 cells and navigates to the chosen range and last chapter", () => {
+    const { grid, opened } = gridFor(150);
+    const ranges = grid.children[0]!.children;
+    assert.equal(grid.children.length, 31);
+    assert.deepEqual(ranges.map(b => b.textContent), ["1–30", "31–60", "61–90", "91–120", "121–150"]);
+    ranges[4]!.click();
+    assert.equal(ranges[0]!.attrs["aria-pressed"], "false");
+    assert.equal(ranges[4]!.attrs["aria-pressed"], "true");
+    assert.equal(grid.children[1]!.textContent, "121");
+    grid.children.at(-1)!.click();
+    assert.deepEqual(opened, ["Psalms 150"]);
+  });
+
+  it("leaves short books flat and clips the last range to the chapter count", () => {
+    assert.equal(gridFor(30).grid.children.length, 30);
+    const { grid } = gridFor(31);
+    grid.children[0]!.children[1]!.click();
+    assert.equal(grid.children.length, 2);
+    assert.equal(grid.children[1]!.attrs["aria-label"], "Psalms 31");
+  });
+});
+
+describe("embedded navigation", () => {
+  const chapter = (id: string) => ({
+    reference: "John 3", translation: { id }, verses: [{ verse: 1, text: "Text" }],
+  });
+
+  function reader() {
+    const retry = {
+      textContent: "",
+      click: (): Promise<void> | undefined => undefined,
+      addEventListener(type: string, handler: () => Promise<void>) {
+        if (type === "click") this.click = handler;
+      },
+    };
+    const status = {
+      textContent: "",
+      appendChild(button: typeof retry) { assert.equal(button, retry); },
+    };
+    const focused: string[] = [];
+    const pending = new Map<string, (value: unknown) => void>();
+    const source = BIBLE_READER_HTML.match(/    let requestId = 0;[\s\S]*?\n    function switchTranslation[\s\S]*?\n    \}/)?.[0];
+    assert.ok(source);
+    const context = {
+      currentData: chapter("bsb"), currentTranslation: "bsb",
+      document: { createElement: () => retry },
+      contentEl: { querySelector: (name: string) => name === ".reader-message" ? status
+        : { focus: () => focused.push(name) } },
+      render() {},
+      withRetry: (call: () => Promise<unknown>) => call(),
+      hasReaderVerses,
+      app: {
+        callServerTool: (call: { arguments: { translation: string } }) =>
+          new Promise(resolve => pending.set(call.arguments.translation, resolve)),
+      },
+    };
+    const select = vm.runInNewContext(source + "\nswitchTranslation;", context) as
+      (id: string) => Promise<void> | undefined;
+    const reply = (id: string, structuredContent: unknown, isError = false) =>
+      pending.get(id)!({ structuredContent, isError });
+    const load = vm.runInNewContext("loadReference", context) as
+      (reference: string, translation: string, turn: string) => Promise<void>;
+    return { context, select, reply, status, retry, focused, load };
+  }
+
+  it("retains the chapter and active edition on missing, empty or malformed responses", async () => {
+    const { context, select, reply, status } = reader();
+    for (const data of [undefined, { error: "unavailable" }, { verses: [] }, { verses: [null] }]) {
+      const change = select("wlc");
+      reply("wlc", data);
+      await change;
+      assert.equal(context.currentTranslation, "bsb");
+      assert.deepEqual(context.currentData, chapter("bsb"));
+      assert.match(status.textContent, /John 3 is unavailable in WLC/);
+    }
+  });
+
+  it("retains the text on a resolved transient tool error and retries the requested edition", async () => {
+    const { context, select, reply, status, retry } = reader();
+    const change = select("kjv");
+    const message = "Rate limit exceeded. Please try again in 30 seconds.";
+    reply("kjv", { error: message, retryable: true }, true);
+    await change;
+    assert.equal(status.textContent.trim(), message);
+    assert.equal(context.currentTranslation, "bsb");
+    assert.deepEqual(context.currentData, chapter("bsb"));
+    assert.equal(retry.textContent, "Retry");
+    const retried = retry.click();
+    reply("kjv", chapter("kjv"));
+    await retried;
+    assert.equal(context.currentTranslation, "kjv");
+  });
+
+  it("preserves the keyboard turn control on navigation and returns to the reference for a new edition", async () => {
+    const { select, load, reply, focused } = reader();
+    const turn = load("John 4", "bsb", "next");
+    reply("bsb", { ...chapter("bsb"), reference: "John 4" });
+    await turn;
+    assert.deepEqual(focused, ['[data-turn="next"]:enabled']);
+    const change = select("kjv");
+    reply("kjv", chapter("kjv"));
+    await change;
+    assert.equal(focused.at(-1), ".reference");
+  });
+
+  it("accepts only the latest choice, including returning to the visible edition", async () => {
+    const { context, select, reply, status } = reader();
+    const earlier = select("kjv");
+    const latest = select("web");
+    reply("web", chapter("web"));
+    await latest;
+    reply("kjv", chapter("kjv"));
+    await earlier;
+    assert.equal(context.currentTranslation, "web");
+    const cancelled = select("bsb");
+    select("web");
+    reply("bsb", chapter("bsb"));
+    await cancelled;
+    assert.equal(context.currentTranslation, "web");
+    assert.deepEqual(context.currentData, chapter("web"));
+    assert.equal(status.textContent, "");
   });
 });
 

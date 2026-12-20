@@ -1,6 +1,7 @@
 export interface ApiError {
   error: string;
   rateLimited?: boolean;
+  retryable?: boolean;
   retryAfterSeconds?: number;
 }
 
@@ -445,7 +446,10 @@ export function formatMcpError(
   if (options?.includeStructuredContent) {
     return {
       ...result,
-      structuredContent: { error: data.error },
+      structuredContent: {
+        error: data.error,
+        ...((data.rateLimited || data.retryable) && { retryable: true }),
+      },
     };
   }
 
@@ -552,16 +556,16 @@ async function fetchOnce<T>(
       "name" in err &&
       (err as { name?: unknown }).name === "TimeoutError"
     ) {
-      return { error: GENERIC_TIMEOUT };
+      return { error: GENERIC_TIMEOUT, retryable: true };
     }
-    return { error: GENERIC_UNREACHABLE };
+    return { error: GENERIC_UNREACHABLE, retryable: true };
   }
 
   let text: string;
   try {
     text = await response.text();
   } catch {
-    return { error: GENERIC_READ_FAILED };
+    return { error: GENERIC_READ_FAILED, retryable: true };
   }
 
   let body: unknown;
@@ -569,32 +573,33 @@ async function fetchOnce<T>(
     body = text ? JSON.parse(text) : null;
   } catch {
     if (response.ok) {
-      return { error: GENERIC_INVALID_RESPONSE };
+      return { error: GENERIC_INVALID_RESPONSE, retryable: true };
     }
     if (response.status === 429) {
       return rateLimitErrorFromResponse(response, null, text);
     }
-    return {
-      error: friendlyHttpStatusMessage(response.status),
-    };
+    // Use the same status policy for plain-text and structured HTTP errors.
+    body = null;
   }
 
   if (!response.ok) {
     if (response.status === 429) {
       return rateLimitErrorFromResponse(response, body, text);
     }
-    return apiErrorFromBody(body, friendlyHttpStatusMessage(response.status));
+    const error = apiErrorFromBody(body, friendlyHttpStatusMessage(response.status));
+    if (response.status === 408 || response.status >= 500) error.retryable = true;
+    return error;
   }
 
   if (body === null) {
-    return { error: GENERIC_EMPTY_RESPONSE };
+    return { error: GENERIC_EMPTY_RESPONSE, retryable: true };
   }
 
   // Reject 2xx bodies with a non-string `error` field so callers do not
   // dereference `data.error` as a string. Other unexpected JSON shapes are
   // left to endpoint callers and `isApiError()`.
   if (hasMalformedErrorField(body)) {
-    return { error: GENERIC_INVALID_RESPONSE };
+    return { error: GENERIC_INVALID_RESPONSE, retryable: true };
   }
 
   return body as T | ApiError;
