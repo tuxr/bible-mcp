@@ -3,7 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Lucet Bible MCP - Bible Verse Lookup &amp; Search</title>
+  <title>Lucet Bible MCP · Setup and tools</title>
+  <meta name="description" content="Connect an AI assistant to Lucet Bible for reading, search, translation comparison, related passages and Greek or Hebrew word study.">
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
   <style>
     :root {
@@ -103,6 +104,7 @@
     }
 
     .copy-btn {
+      min-height: 2.75rem;
       background: var(--accent-blue);
       color: var(--bg-primary);
       border: none;
@@ -118,9 +120,13 @@
       opacity: 0.9;
     }
 
-    .steps {
-      counter-reset: step;
+    a { color: var(--accent-blue); }
+
+    .step-content, .tool-name, .tool-examples, .translation {
+      overflow-wrap: anywhere;
     }
+
+    .steps { list-style: none; }
 
     .step {
       display: flex;
@@ -157,6 +163,7 @@
 
     .tool-header {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       gap: 0.75rem;
       margin-bottom: 0.5rem;
@@ -310,7 +317,7 @@
       font-size: 0.9rem;
       font-weight: 500;
       color: var(--text-secondary);
-      transition: all 0.2s;
+      transition: background-color 0.2s, color 0.2s;
       display: flex;
       align-items: center;
       gap: 0.5rem;
@@ -386,7 +393,7 @@
     }
 
     @media (prefers-reduced-motion: reduce) {
-      .segment { transition: none; }
+      .segment, .copy-btn { transition: none; }
     }
   </style>
 </head>
@@ -398,11 +405,12 @@
     </header>
 
     <section>
-      <h2>Quick Start</h2>
+      <h2>Quick start</h2>
+      <p style="margin-bottom: 1rem;">Connect over <strong>Streamable HTTP</strong>. No API key is required.</p>
 
       <div class="url-box" style="margin-bottom: 1rem;">
         <code id="mcp-url">https://mcp.lucetbible.com/mcp</code>
-        <button class="copy-btn" onclick="copyUrl()">Copy</button>
+        <button class="copy-btn" type="button" aria-live="polite">Copy</button>
       </div>
 
       <div class="segmented-control" role="group" aria-label="Choose your app">
@@ -422,71 +430,55 @@
 
       <div class="tab-panel">
         <div id="claude-tab" class="tab-content active">
-          <div class="steps">
-            <div class="step">
-              <span class="step-number">1</span>
-              <span class="step-content">Go to <strong>Claude.ai Settings → Connectors</strong></span>
-            </div>
-            <div class="step">
-              <span class="step-number">2</span>
-              <span class="step-content">Click <strong>"Add Connector"</strong> and select <strong>"MCP Server"</strong></span>
-            </div>
-            <div class="step">
-              <span class="step-number">3</span>
-              <span class="step-content">Paste the URL above and click <strong>"Add"</strong></span>
-            </div>
-            <div class="step">
-              <span class="step-number">4</span>
-              <span class="step-content">Start asking Claude about the Bible!</span>
-            </div>
-          </div>
+          <ol class="steps" role="list">
+            <li class="step">
+              <span class="step-number" aria-hidden="true">1</span>
+              <span class="step-content">Open <strong>Customize → Connectors</strong>. Choose <strong>Add custom connector</strong> from the add menu.</span>
+            </li>
+            <li class="step">
+              <span class="step-number" aria-hidden="true">2</span>
+              <span class="step-content">Name it <strong>Lucet Bible</strong>, paste the URL above and save the connector.</span>
+            </li>
+            <li class="step">
+              <span class="step-number" aria-hidden="true">3</span>
+              <span class="step-content">Enable Lucet Bible in a chat and ask to read Psalm 23.</span>
+            </li>
+          </ol>
+          <a href="https://support.claude.com/en/articles/11176164-use-connectors-to-extend-claude-s-capabilities">Claude setup guide</a>
         </div>
-
         <div id="chatgpt-tab" class="tab-content">
-          <div class="steps">
-            <div class="step">
-              <span class="step-number">1</span>
-              <span class="step-content">Go to <strong>ChatGPT Settings → Apps & Connectors</strong></span>
-            </div>
-            <div class="step">
-              <span class="step-number">2</span>
-              <span class="step-content">Click <strong>"Add"</strong> and select <strong>"Connect an MCP Server"</strong></span>
-            </div>
-            <div class="step">
-              <span class="step-number">3</span>
-              <span class="step-content">Paste the URL above and click <strong>"Connect"</strong></span>
-            </div>
-            <div class="step">
-              <span class="step-number">4</span>
-              <span class="step-content">Start asking ChatGPT about the Bible!</span>
-            </div>
-          </div>
+          <ol class="steps" role="list">
+            <li class="step">
+              <span class="step-number" aria-hidden="true">1</span>
+              <span class="step-content">In ChatGPT on the web, open <strong>Plugins</strong> and choose <strong>Add custom MCP server</strong> from the plus menu.</span>
+            </li>
+            <li class="step">
+              <span class="step-number" aria-hidden="true">2</span>
+              <span class="step-content">Enter <strong>Lucet Bible</strong> and the URL above. Choose no authentication and review the requested permissions.</span>
+            </li>
+            <li class="step">
+              <span class="step-number" aria-hidden="true">3</span>
+              <span class="step-content">Connect the server and try a verse lookup. Your workspace may require an admin to enable custom servers.</span>
+            </li>
+          </ol>
+          <a href="https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt">ChatGPT setup guide</a>
         </div>
-
         <div id="raycast-tab" class="tab-content">
-          <div class="steps">
-            <div class="step">
-              <span class="step-number">1</span>
-              <span class="step-content">Raycast supports <strong>stdio</strong> transport only, so we use <code style="color: var(--accent-green); background: var(--bg-tertiary); padding: 0.1rem 0.3rem; border-radius: 3px;">mcp-remote</code> as a bridge (requires <a href="https://nodejs.org" style="color: var(--accent-blue);">Node.js</a>)</span>
-            </div>
-            <div class="step">
-              <span class="step-number">2</span>
-              <span class="step-content">Copy the JSON config below, then open Raycast's <strong>"Install Server"</strong> command — it auto-populates</span>
-            </div>
-            <div class="step">
-              <span class="step-number">3</span>
-              <span class="step-content" style="width: 100%;">
-                <div class="url-box" style="margin-top: 0.5rem; font-size: 0.85rem;">
-                  <code id="raycast-config">{"mcpServers":{"bible-mcp":{"command":"npx","args":["-y","mcp-remote","https://mcp.lucetbible.com/mcp"]}}}</code>
-                  <button class="copy-btn" onclick="copyRaycastConfig()">Copy</button>
-                </div>
-              </span>
-            </div>
-            <div class="step">
-              <span class="step-number">4</span>
-              <span class="step-content"><strong>@bible-mcp</strong> in Raycast AI Chat to start using it!</span>
-            </div>
-          </div>
+          <ol class="steps" role="list">
+            <li class="step">
+              <span class="step-number" aria-hidden="true">1</span>
+              <span class="step-content">Run <strong>Install MCP Server</strong> in Raycast.</span>
+            </li>
+            <li class="step">
+              <span class="step-number" aria-hidden="true">2</span>
+              <span class="step-content">Name it <strong>Lucet Bible</strong>, choose <strong>HTTP</strong> and paste the URL above.</span>
+            </li>
+            <li class="step">
+              <span class="step-number" aria-hidden="true">3</span>
+              <span class="step-content">Install the server, then select its tools in AI Chat and ask for John 3:16.</span>
+            </li>
+          </ol>
+          <a href="https://manual.raycast.com/ai/model-context-protocol">Raycast setup guide</a>
         </div>
       </div>
     </section>
@@ -501,8 +493,16 @@
         </div>
         <p class="tool-desc">Present Scripture with an interactive reader UI. Browse books, switch translations, navigate chapters.</p>
         <div class="tool-examples">
-          Examples: <code>John 3:16</code>, <code>Romans 8:28-39</code>, <code>Genesis 1</code> — with hamburger menu to browse all books
+          Examples: <code>John 3:16</code>, <code>Romans 8:28-39</code>, <code>Genesis 1</code> — use <code>get_verse</code> for text in clients without MCP Apps
         </div>
+      </div>
+
+      <div class="tool">
+        <div class="tool-header">
+          <span class="tool-name">get_cross_references</span>
+        </div>
+        <p class="tool-desc">Follow ranked links from a single verse to related passages. Use <code>ref_versification="wlc"</code> for Hebrew numbering. Previews outside the selected testament can use BSB.</p>
+        <div class="tool-examples">Try <code>John 3:16</code> with <code>limit=5</code> or <code>Psalm 51:3</code> with WLC numbering.</div>
       </div>
 
       <div class="tool">
@@ -539,7 +539,7 @@
         <div class="tool-header">
           <span class="tool-name">search_bible</span>
         </div>
-        <p class="tool-desc">Full-text search across ~144,500 verses in English, Hebrew, and Greek (automatic diacritic folding). Filter by book or testament (<code>OT</code>, <code>NT</code>, <code>AP</code>, <code>OT,NT</code>).</p>
+        <p class="tool-desc">Search one English, Hebrew or Greek edition. Hebrew and Greek searches ignore diacritics. Filter by book or testament (<code>OT</code>, <code>NT</code>, <code>AP</code>, <code>OT,NT</code>).</p>
         <div class="tool-examples">
           Examples: Search for <code>love</code>, <code>faith</code> in Romans, <code>κοσμον</code> in SBLGNT, <code>אלהים</code> in WLC
         </div>
@@ -557,9 +557,17 @@
 
       <div class="tool">
         <div class="tool-header">
+          <span class="tool-name">find_word_occurrences</span>
+        </div>
+        <p class="tool-desc">Find verses that use a Greek or Hebrew word. Choose a source text, filter by book and read the matches in a display translation. The default display is BSB.</p>
+        <div class="tool-examples">Try <code>G25</code> in John or <code>H7225</code> in Genesis with <code>source="wlc"</code>.</div>
+      </div>
+
+      <div class="tool">
+        <div class="tool-header">
           <span class="tool-name">list_books</span>
         </div>
-        <p class="tool-desc">List all 86 books of the Bible including Apocrypha, with chapter counts.</p>
+        <p class="tool-desc">Browse book names, IDs and chapter counts, including the Apocrypha.</p>
         <div class="tool-examples">
           Filter by: <code>OT</code> (Old Testament), <code>NT</code> (New Testament), <code>AP</code> (Apocrypha)
         </div>
@@ -569,7 +577,7 @@
         <div class="tool-header">
           <span class="tool-name">list_translations</span>
         </div>
-        <p class="tool-desc">View all 6 available Bible translations with details.</p>
+        <p class="tool-desc">Check available editions and their languages.</p>
       </div>
 
       <div class="tool">
@@ -584,12 +592,20 @@
     </section>
 
     <section>
-      <h2>Example Prompts</h2>
+      <h2>Prompts</h2>
+      <p class="tool-desc" style="margin-bottom: 1rem;">
+        Clients with MCP prompt support offer <code class="prompt-name">daily-verse</code>
+        for reflection, <code class="prompt-name">study-passage</code> for a reference
+        and <code class="prompt-name">topical-search</code> for a topic.
+        You can also ask in your own words.
+      </p>
       <div class="prompts-grid">
         <div class="prompt">Compare John 3:16 across BSB, WEB, KJV, and SBLGNT</div>
         <div class="prompt">Show me Romans 8:28-39 in the interactive reader</div>
         <div class="prompt">Look up Strong's G25 and G2889 in the Greek lexicon</div>
         <div class="prompt">Get John 3 in SBLGNT with word-study tagging</div>
+        <div class="prompt">Which passages are related to John 3:16?</div>
+        <div class="prompt">Where else does John use the Greek word G25?</div>
         <div class="prompt">Search the Bible (OT,NT) for 'faith'</div>
         <div class="prompt">Read Genesis 1:1 in WLC Hebrew</div>
         <div class="prompt">Show me a random Psalm</div>
@@ -626,20 +642,24 @@
         </div>
       </div>
       <p style="margin-top: 1rem; color: var(--text-secondary); font-size: 0.9rem;">
-        Powered privately by <a href="https://github.com/tuxr/bible-api" style="color: var(--accent-blue);">Bible API</a>
-        over Cloudflare Service Bindings, with texts from <a href="https://ebible.org" style="color: var(--accent-blue);">eBible.org</a>,
-        <a href="https://berean.bible" style="color: var(--accent-blue);">Berean Bible</a>, and STEPBible lexicons.
+        Scripture comes from <a href="https://ebible.org/">eBible</a> and
+        <a href="https://berean.bible/">Berean Bible</a>. Word study uses
+        <a href="https://github.com/STEPBible/STEPBible-Data">STEPBible</a> and
+        <a href="https://github.com/openscriptures/strongs">Open Scriptures</a>.
+        Cross-references are from <a href="https://www.openbible.info/labs/cross-references/">OpenBible.info</a>
+        (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>).
       </p>
     </section>
 
     <section>
-      <h2>Deploy Your Own</h2>
-      <p style="margin-bottom: 1rem;">
-        This MCP server is open source under the MIT License. Deploy your own pair of Workers on Cloudflare Workers
-        (<a href="https://github.com/tuxr/bible-api" style="color: var(--accent-blue);">Bible API</a> + Bible MCP)
-        connected via a private Cloudflare Service Binding.
+      <h2>For contributors</h2>
+      <p>
+        The MCP server is open source. You can run its tests and inspect the
+        tool catalog locally. Scripture requests use a private service binding.
+        The <a href="https://github.com/tuxr/bible-mcp/wiki">wiki</a> covers
+        setup, architecture and adding tools.
       </p>
-      <a class="github-link" href="https://github.com/tuxr/bible-mcp" target="_blank">
+      <a class="github-link" href="https://github.com/tuxr/bible-mcp">
         <svg height="20" width="20" viewBox="0 0 16 16" fill="currentColor">
           <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/>
         </svg>
@@ -651,35 +671,32 @@
       <p style="margin-bottom: 0.5rem;">
         <a href="https://lucetbible.com">Lucet Bible</a> ·
         <a href="https://github.com/tuxr/bible-mcp">Lucet Bible MCP</a> ·
-        <a href="https://github.com/tuxr/bible-api">Bible API</a> ·
+        <a href="https://github.com/tuxr/bible-mcp/wiki/Client-Setup">Client setup</a> ·
         <a href="https://modelcontextprotocol.io">Model Context Protocol</a>
       </p>
-      <p>MIT License</p>
+      <p><a href="https://github.com/tuxr/bible-mcp/blob/main/LICENSE">Server license (MIT)</a></p>
     </footer>
   </div>
 
   <script>
-    function copyUrl() {
-      const url = document.getElementById('mcp-url').textContent;
-      navigator.clipboard.writeText(url).then(() => {
-        const btn = document.querySelector('.copy-btn');
-        btn.textContent = 'Copied!';
-        setTimeout(() => {
-          btn.textContent = 'Copy';
-        }, 2000);
-      });
-    }
-
-    function copyRaycastConfig() {
-      const config = document.getElementById('raycast-config').textContent;
-      navigator.clipboard.writeText(config).then(() => {
-        const btn = document.querySelector('#raycast-tab .copy-btn');
-        btn.textContent = 'Copied!';
-        setTimeout(() => {
-          btn.textContent = 'Copy';
-        }, 2000);
-      });
-    }
+    const copy = document.querySelector('.copy-btn');
+    let resetCopy;
+    copy.addEventListener('click', async () => {
+      const url = document.getElementById('mcp-url');
+      clearTimeout(resetCopy);
+      try {
+        await navigator.clipboard.writeText(url.textContent);
+        copy.textContent = 'Copied!';
+      } catch {
+        const range = document.createRange();
+        range.selectNodeContents(url);
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        copy.textContent = 'Copy manually';
+      }
+      resetCopy = setTimeout(() => { copy.textContent = 'Copy'; }, 2500);
+    });
 
     const segments = document.querySelectorAll('.segment');
     for (const button of segments) {

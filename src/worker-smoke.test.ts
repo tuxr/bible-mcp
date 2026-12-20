@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { it } from "node:test";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { unstable_dev } from "wrangler";
@@ -40,6 +41,26 @@ it("boots the local Worker and serves the advertised MCP catalog and reader", { 
   const { prompts } = await client.listPrompts();
   assert.deepEqual(info.tools.sort(), tools.map((tool) => tool.name).sort());
   assert.deepEqual(info.prompts.sort(), prompts.map((prompt) => prompt.name).sort());
+
+  await t.test("keeps the public guide, README and plugin aligned with discovery", async () => {
+    const read = (path: string) => readFile(new URL(path, import.meta.url), "utf8");
+    const [page, readme, skill, config] = await Promise.all([
+      read("../docs/index.html"),
+      read("../README.md"),
+      read("../skills/scripture-lookup/SKILL.md"),
+      read("../mcp.json"),
+    ]);
+    const names = (text: string, pattern: RegExp) =>
+      Array.from(text.matchAll(pattern), (match) => match[1]).sort();
+    assert.deepEqual(names(page, /class="tool-name"[^>]*>([\w-]+)</g), info.tools);
+    assert.deepEqual(names(page, /class="prompt-name"[^>]*>([\w-]+)</g), info.prompts);
+    assert.deepEqual(names(readme, /^\|\s*`([\w-]+)`\s*\|/gm), [...info.tools, ...info.prompts].sort());
+    assert.deepEqual(names(skill, /^- \*\*`(\w+_\w+)`\*\*/gm), info.tools);
+    const endpoint = JSON.parse(config).mcpServers.bible.url;
+    assert.equal(page.match(/id="mcp-url">([^<]+)/)?.[1], endpoint);
+    assert.ok(readme.includes(endpoint));
+  });
+
   const { contents } = await client.readResource({ uri: "ui://bible/reader.html" });
   const reader = contents[0];
   assert.ok(reader && "text" in reader);
