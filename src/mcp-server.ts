@@ -10,10 +10,14 @@ import {
   RESOURCE_MIME_TYPE,
 } from "@modelcontextprotocol/ext-apps/server";
 import {
+  CROSS_REFERENCES_MAX_LIMIT,
+  CROSS_REFERENCES_MAX_OFFSET,
   formatToolError,
+  getCrossReferences,
   getLexiconOccurrences,
   isApiError as isError,
   normalizeLexiconId,
+  type CrossReferencesResponse,
   type FetchApi,
   type LexiconEntry,
   type LexiconOccurrencesResponse,
@@ -198,10 +202,42 @@ const listBooksTestamentSchema = z
   )
   .describe("Filter: OT (Old Testament), NT (New Testament), AP (Apocrypha), all (default)");
 
+const refVersificationSchema = z
+  .preprocess(
+    (val) => {
+      if (typeof val !== "string") return val;
+      const trimmed = val.trim().toLowerCase();
+      return trimmed === "" ? undefined : trimmed;
+    },
+    z.enum(["english", "wlc"]).optional()
+  )
+  .describe(
+    "Versification system of the input reference: 'english' (default, BSB/WEB/KJV) or 'wlc' (Hebrew Masoretic numbering, e.g. 'Psalm 51:3' or 'Joel 3:1')."
+  );
+
 const GET_CROSS_REFERENCES_SCHEMA = {
-  reference: z.string().min(1).describe("Single verse, e.g. John 3:16 or Jude 5"),
+  reference: z
+    .string()
+    .min(1)
+    .describe(
+      "Single verse in English versification by default (e.g., 'John 3:16', 'Psalm 51:1', 'Jude 5'). Pass ref_versification='wlc' when supplying a Masoretic Hebrew (WLC) reference."
+    ),
   translation: translationSchema,
-  limit: z.number().int().min(1).max(25).optional().describe("Results (default 10)"),
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(CROSS_REFERENCES_MAX_LIMIT)
+    .optional()
+    .describe("Max related passages to return per page (1-25, default: 10)"),
+  offset: z
+    .number()
+    .int()
+    .min(0)
+    .max(CROSS_REFERENCES_MAX_OFFSET)
+    .optional()
+    .describe("Number of ranked cross-references to skip for pagination (0-100, default: 0)"),
+  ref_versification: refVersificationSchema,
 };
 
 const GET_VERSE_SCHEMA = {
@@ -609,6 +645,75 @@ function formatWordStudyLine(word: VerseWord): string {
   return base;
 }
 
+function formatCrossReferences(
+  data: CrossReferencesResponse,
+  requestedOffset = 0
+): string {
+  const effectiveOffset = data.offset ?? requestedOffset;
+  const headerRef =
+    data.english_chapter !== undefined && data.english_verse !== undefined
+      ? `${data.reference} (English ${data.english_chapter}:${data.english_verse})`
+      : data.reference;
+  const lines = [`### ${headerRef} · ${data.translation.toUpperCase()}`, ""];
+
+  if (data.references.length === 0) {
+    if (data.numbering_differs) {
+      lines.push(
+        "No cross-references recorded (this WLC verse is a Hebrew superscription with no separate English verse)."
+      );
+    } else if (effectiveOffset > 0) {
+      lines.push(`No cross-references recorded at offset ${effectiveOffset}.`);
+    } else {
+      lines.push("No cross-references recorded.");
+    }
+  } else {
+    for (const [i, item] of data.references.entries()) {
+      const rank = effectiveOffset + i + 1;
+      const wlcNote =
+        item.wlc_chapter !== undefined && item.wlc_verse_start !== undefined
+          ? ` (WLC ${item.wlc_chapter}:${item.wlc_verse_start}${
+              item.wlc_chapter_end !== undefined && item.wlc_chapter_end !== item.wlc_chapter
+                ? `-${item.wlc_chapter_end}:${item.wlc_verse_end ?? item.wlc_verse_start}`
+                : item.wlc_verse_end !== undefined && item.wlc_verse_end > item.wlc_verse_start
+                  ? `-${item.wlc_verse_end}`
+                  : ""
+            })`
+          : "";
+      const fallbackTag =
+        item.text &&
+        item.text_translation &&
+        item.text_translation.toLowerCase() !== data.translation.toLowerCase()
+          ? ` [${item.text_translation.toUpperCase()}]`
+          : "";
+      const preview = item.text ?? "Preview unavailable";
+      const ellipsis = item.preview_truncated && item.text ? "…" : "";
+      lines.push(
+        `${rank}. **${item.reference}**${wlcNote}${fallbackTag} — ${preview}${ellipsis}`
+      );
+    }
+    if (data.has_more) {
+      const nextOffset = effectiveOffset + data.references.length;
+      if (nextOffset <= CROSS_REFERENCES_MAX_OFFSET) {
+        lines.push(
+          "",
+          `More related passages available (use \`offset: ${nextOffset}\` for more; maximum ${CROSS_REFERENCES_MAX_LIMIT} per request, offset up to ${CROSS_REFERENCES_MAX_OFFSET}).`
+        );
+      } else {
+        lines.push(
+          "",
+          `More related passages exist beyond the pagination cap (maximum offset is ${CROSS_REFERENCES_MAX_OFFSET}).`
+        );
+      }
+    }
+  }
+
+  lines.push(
+    "",
+    "[OpenBible.info](https://www.openbible.info/labs/cross-references/) · CC BY 4.0"
+  );
+  return lines.join("\n");
+}
+
 // =============================================================================
 // MCP Server Factory (new instance per request to avoid cross-client data leaks)
 // =============================================================================
@@ -619,43 +724,29 @@ export function createServer(fetchApi: FetchApi) {
   });
 
   // ===========================================================================
-  // TOOL: Get Verse
+  // TOOL: Get Cross-References
   // ===========================================================================
   server.registerTool(
     "get_cross_references",
     {
       title: "Get Cross-References",
-      description: "Find vote-ranked related passages with previews for one Bible verse.",
+      description: `Find vote-ranked related passages with verse previews for one Bible verse.
+
+- Supports pagination via \`limit\` (1–25, default 10) and \`offset\` (0–100, default 0).
+- When \`translation\` is a single-testament edition (\`wlc\`, \`sblgnt\`, or \`tcgnt\`), cross-testament previews automatically fall back to \`bsb\` and display \`[BSB]\`.
+- Input \`reference\` uses standard English versification by default (\`ref_versification: "english"\`); pass \`ref_versification: "wlc"\` when supplying a Hebrew Masoretic (WLC) reference such as \`Psalm 51:3\` or \`Joel 3:1\`.`,
       inputSchema: GET_CROSS_REFERENCES_SCHEMA,
       annotations: READ_ONLY_IDEMPOTENT_ANNOTATIONS,
     },
-    async ({ reference, translation, limit }) => {
-      const params = new URLSearchParams();
-      if (translation) params.set("translation", translation);
-      if (limit) params.set("limit", String(limit));
-      const path = `/cross-references/${encodeURIComponent(reference)}${params.size ? "?" + params : ""}`;
-      const data = await fetchApi<{
-        reference: string;
-        translation: string;
-        references: {reference: string; text: string | null; preview_truncated: boolean}[];
-        has_more: boolean;
-      }>(path);
+    async ({ reference, translation, limit, offset, ref_versification }) => {
+      const data = await getCrossReferences(fetchApi, reference, {
+        translation,
+        limit,
+        offset,
+        refVersification: ref_versification,
+      });
       if (isError(data)) return formatToolError(data, { reference });
-      const lines = [`### ${data.reference} · ${data.translation.toUpperCase()}`, ""];
-      if (data.references.length === 0) {
-        lines.push("No cross-references recorded.");
-      } else {
-        for (const [i, item] of data.references.entries()) {
-          lines.push(
-            `${i + 1}. **${item.reference}** — ${item.text ?? "Preview unavailable"}${item.preview_truncated && item.text ? "…" : ""}`
-          );
-        }
-        if (data.has_more) {
-          lines.push("", "More related passages available (maximum 25 per request).");
-        }
-      }
-      lines.push("", "[OpenBible.info](https://www.openbible.info/labs/cross-references/) · CC BY 4.0");
-      return { content: [{ type: "text", text: lines.join("\n") }] };
+      return { content: [{ type: "text", text: formatCrossReferences(data, offset ?? 0) }] };
     }
   );
   server.registerTool(

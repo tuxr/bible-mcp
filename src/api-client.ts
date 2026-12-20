@@ -5,6 +5,57 @@ export interface ApiError {
 }
 
 export type LexiconSource = "wlc" | "sblgnt" | "tcgnt";
+export type RefVersification = "english" | "wlc";
+
+export const SINGLE_TESTAMENT_TRANSLATIONS = new Set<string>([
+  "wlc",
+  "sblgnt",
+  "tcgnt",
+]);
+export const CROSS_REFERENCES_FALLBACK_TRANSLATION = "bsb";
+export const CROSS_REFERENCES_MAX_LIMIT = 25;
+export const CROSS_REFERENCES_MAX_OFFSET = 100;
+
+export interface CrossReferenceItem {
+  book?: string;
+  book_name?: string;
+  chapter?: number;
+  verse_start?: number;
+  verse_end?: number;
+  votes?: number;
+  reference: string;
+  text: string | null;
+  text_translation?: string | null;
+  preview_truncated?: boolean;
+  wlc_chapter?: number;
+  wlc_chapter_end?: number;
+  wlc_verse_start?: number;
+  wlc_verse_end?: number;
+}
+
+export interface CrossReferencesResponse {
+  reference: string;
+  book?: string;
+  book_name?: string;
+  chapter?: number;
+  verse?: number;
+  translation: string;
+  limit?: number;
+  offset?: number;
+  has_more: boolean;
+  numbering_differs?: boolean;
+  english_chapter?: number;
+  english_verse?: number;
+  attribution?: string[];
+  references: CrossReferenceItem[];
+}
+
+export interface CrossReferencesOptions {
+  translation?: string;
+  limit?: number;
+  offset?: number;
+  refVersification?: RefVersification;
+}
 
 export interface LexiconEntry {
   strong: string;
@@ -744,4 +795,46 @@ export function getLexiconOccurrences(
     ? { clientIp }
     : undefined;
   return fetchApi<LexiconOccurrencesResponse>(path, requestOptions);
+}
+
+export function buildCrossReferencesPath(
+  reference: string,
+  options: CrossReferencesOptions = {}
+): string {
+  const params = new URLSearchParams();
+  const translation = options.translation?.trim().toLowerCase();
+  if (translation) {
+    params.set("translation", translation);
+    if (SINGLE_TESTAMENT_TRANSLATIONS.has(translation)) {
+      params.set("fallback", CROSS_REFERENCES_FALLBACK_TRANSLATION);
+    }
+    if (translation === "wlc") {
+      params.set("target_versification", "wlc");
+    }
+  }
+  if (options.limit !== undefined) {
+    params.set("limit", String(options.limit));
+  }
+  if (options.offset !== undefined && options.offset > 0) {
+    params.set("offset", String(options.offset));
+  }
+  if (options.refVersification === "wlc") {
+    params.set("ref_versification", "wlc");
+  }
+
+  const query = params.toString();
+  return `/cross-references/${encodeURIComponent(reference)}${query ? `?${query}` : ""}`;
+}
+
+export function getCrossReferences(
+  fetchApi: FetchApi,
+  reference: string,
+  options: CrossReferencesOptions = {},
+  clientIp?: string
+): Promise<CrossReferencesResponse | ApiError> {
+  const path = buildCrossReferencesPath(reference, options);
+  const requestOptions: FetchApiRequestOptions | undefined = clientIp
+    ? { clientIp }
+    : undefined;
+  return fetchApi<CrossReferencesResponse>(path, requestOptions);
 }

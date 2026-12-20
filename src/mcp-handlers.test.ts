@@ -1081,6 +1081,234 @@ for (const empty of [true, false]) {
   });
 }
 
+describe("get_cross_references parity (pagination, fallback, WLC versification)", () => {
+  it("forwards offset, numbers ranks from offset+1, and tells caller the exact next offset", async () => {
+    const { fetchApi, requestedPaths } = createRouteMockFetchApi(() => ({
+      reference: "John 3:16",
+      translation: "bsb",
+      limit: 2,
+      offset: 10,
+      has_more: true,
+      references: [
+        {
+          reference: "Romans 5:8",
+          text: "But God proves His love for us...",
+          text_translation: "bsb",
+          preview_truncated: false,
+        },
+        {
+          reference: "1 John 4:9-12",
+          text: "This is how God's love was revealed",
+          text_translation: "bsb",
+          preview_truncated: true,
+        },
+      ],
+    }));
+
+    const result = await callMcpTool(createServer(fetchApi), "get_cross_references", {
+      reference: "John 3:16",
+      translation: "bsb",
+      limit: 2,
+      offset: 10,
+    });
+
+    assert.equal(result.isError, undefined);
+    assert.deepEqual(requestedPaths, [
+      "/cross-references/John%203%3A16?translation=bsb&limit=2&offset=10",
+    ]);
+
+    const text = (result.content as Array<{ type: string; text: string }>)[0].text;
+    assert.match(text, /11\. \*\*Romans 5:8\*\* — But God proves/);
+    assert.doesNotMatch(text, /\[BSB\]/);
+    assert.match(text, /12\. \*\*1 John 4:9-12\*\* — This is how God's love was revealed…/);
+    assert.match(text, /use `offset: 12` for more/);
+  });
+
+  it("notes the pagination cap when nextOffset exceeds 100 and reports empty high-offset pages", async () => {
+    const { fetchApi } = createRouteMockFetchApi((path) => {
+      if (path.includes("offset=100")) {
+        return {
+          reference: "John 3:16",
+          translation: "web",
+          limit: 10,
+          offset: 100,
+          has_more: true,
+          references: [
+            { reference: "Romans 5:8", text: "God demonstrates", text_translation: "web", preview_truncated: false },
+          ],
+        };
+      }
+      return {
+        reference: "John 3:16",
+        translation: "web",
+        limit: 10,
+        offset: 50,
+        has_more: false,
+        references: [],
+      };
+    });
+
+    const capped = await callMcpTool(createServer(fetchApi), "get_cross_references", {
+      reference: "John 3:16",
+      offset: 100,
+    });
+    const cappedText = (capped.content as Array<{ type: string; text: string }>)[0].text;
+    assert.match(cappedText, /101\. \*\*Romans 5:8\*\*/);
+    assert.match(cappedText, /maximum offset is 100/);
+
+    const emptyPage = await callMcpTool(createServer(fetchApi), "get_cross_references", {
+      reference: "John 3:16",
+      offset: 50,
+    });
+    const emptyText = (emptyPage.content as Array<{ type: string; text: string }>)[0].text;
+    assert.match(emptyText, /No cross-references recorded at offset 50\./);
+  });
+
+  it("auto-appends fallback=bsb for single-testament editions and displays fallback translation badges", async () => {
+    for (const edition of ["wlc", "sblgnt", "tcgnt"] as const) {
+      const { fetchApi, requestedPaths } = createRouteMockFetchApi(() => ({
+        reference: "John 3:16",
+        translation: edition,
+        limit: 10,
+        offset: 0,
+        has_more: false,
+        references: [
+          {
+            reference: "Genesis 22:2",
+            text: "Take your son, your only son Isaac...",
+            text_translation: "bsb",
+            preview_truncated: false,
+          },
+          {
+            reference: "Romans 5:8",
+            text: "συνίστησιν δὲ τὴν ἑαυτοῦ ἀγάπην",
+            text_translation: edition,
+            preview_truncated: false,
+          },
+        ],
+      }));
+
+      const result = await callMcpTool(createServer(fetchApi), "get_cross_references", {
+        reference: "John 3:16",
+        translation: edition,
+      });
+
+      assert.equal(result.isError, undefined);
+      const targetSuffix = edition === "wlc" ? "&target_versification=wlc" : "";
+      assert.deepEqual(requestedPaths, [
+        `/cross-references/John%203%3A16?translation=${edition}&fallback=bsb${targetSuffix}`,
+      ]);
+      const text = (result.content as Array<{ type: string; text: string }>)[0].text;
+      assert.match(text, /1\. \*\*Genesis 22:2\*\* \[BSB\] — Take your son/);
+      assert.match(text, /2\. \*\*Romans 5:8\*\* — συνίστησιν/);
+      assert.doesNotMatch(text, new RegExp(`\\[${edition.toUpperCase()}\\]`));
+    }
+  });
+
+  it("renders WLC target versification annotations, ref_versification=wlc, and superscription notices", async () => {
+    const { fetchApi, requestedPaths } = createRouteMockFetchApi((path) => {
+      if (path.includes("51%3A1")) {
+        return {
+          reference: "Psalms 51:1",
+          translation: "wlc",
+          limit: 10,
+          offset: 0,
+          has_more: false,
+          numbering_differs: true,
+          references: [],
+        };
+      }
+      return {
+        reference: "Psalms 51:3",
+        translation: "wlc",
+        limit: 10,
+        offset: 0,
+        has_more: false,
+        english_chapter: 51,
+        english_verse: 1,
+        references: [
+          {
+            reference: "Psalms 3:1",
+            text: "מָֽה־רַבּ֣וּ צָרָ֑י",
+            text_translation: "wlc",
+            preview_truncated: false,
+            wlc_chapter: 3,
+            wlc_verse_start: 2,
+            wlc_verse_end: 2,
+          },
+          {
+            reference: "Joel 2:28-29",
+            text: "וְהָיָ֣ה אַֽחֲרֵי־כֵ֗ן",
+            text_translation: "wlc",
+            preview_truncated: false,
+            wlc_chapter: 3,
+            wlc_verse_start: 1,
+            wlc_verse_end: 2,
+          },
+          {
+            reference: "Exodus 8:4-5",
+            text: "וּבְכָל־עֲבָדֶיךָ",
+            text_translation: "wlc",
+            preview_truncated: false,
+            wlc_chapter: 7,
+            wlc_chapter_end: 8,
+            wlc_verse_start: 29,
+            wlc_verse_end: 1,
+          },
+        ],
+      };
+    });
+
+    const mapped = await callMcpTool(createServer(fetchApi), "get_cross_references", {
+      reference: "Psalms 51:3",
+      translation: "wlc",
+      ref_versification: "wlc",
+    });
+    assert.equal(mapped.isError, undefined);
+    assert.equal(
+      requestedPaths[0],
+      "/cross-references/Psalms%2051%3A3?translation=wlc&fallback=bsb&target_versification=wlc&ref_versification=wlc"
+    );
+    const mappedText = (mapped.content as Array<{ type: string; text: string }>)[0].text;
+    assert.match(mappedText, /### Psalms 51:3 \(English 51:1\) · WLC/);
+    assert.match(mappedText, /1\. \*\*Psalms 3:1\*\* \(WLC 3:2\) —/);
+    assert.match(mappedText, /2\. \*\*Joel 2:28-29\*\* \(WLC 3:1-2\) —/);
+    assert.match(mappedText, /3\. \*\*Exodus 8:4-5\*\* \(WLC 7:29-8:1\) —/);
+
+    const superscription = await callMcpTool(createServer(fetchApi), "get_cross_references", {
+      reference: "Psalms 51:1",
+      translation: "wlc",
+      ref_versification: "wlc",
+    });
+    assert.equal(superscription.isError, undefined);
+    const superText = (superscription.content as Array<{ type: string; text: string }>)[0].text;
+    assert.match(superText, /Hebrew superscription/);
+  });
+
+  it("rejects out-of-range offset, limit, and invalid ref_versification without calling upstream", async () => {
+    const { fetchApi, requestedPaths } = createRouteMockFetchApi(() => ({
+      reference: "John 3:16",
+      translation: "web",
+      has_more: false,
+      references: [],
+    }));
+    const server = createServer(fetchApi);
+
+    for (const args of [
+      { reference: "John 3:16", offset: -1 },
+      { reference: "John 3:16", offset: 101 },
+      { reference: "John 3:16", limit: 0 },
+      { reference: "John 3:16", limit: 26 },
+      { reference: "John 3:16", ref_versification: "lxx" },
+    ]) {
+      const res = await callMcpTool(server, "get_cross_references", args);
+      assert.equal(res.isError, true, `expected validation error for ${JSON.stringify(args)}`);
+    }
+
+    assert.equal(requestedPaths.length, 0);
+  });
+});
+
 describe("find_word_occurrences", () => {
   const MOCK_G25_OCCURRENCES = {
     entry: {
