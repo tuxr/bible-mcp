@@ -11,7 +11,7 @@ A public MCP (Model Context Protocol) server for Bible verse lookup, chapter rea
 - 📖 **Get Verse & Interactive Reader** — Retrieve single verses, ranges, chapters, or comma-separated references with context inheritance (plus an interactive MCP App reader UI)
 - ⚖️ **Compare Translations** — Compare the same verse or passage across 2–6 editions in parallel in a single call
 - 🔍 **Search Bible** — Full-text search across ~144,500 verses with book/testament (`OT`, `NT`, `AP`, `OT,NT`) filters and automatic Hebrew/Greek diacritic folding
-- 📘 **Greek & Hebrew Word Study** — Optional per-word Strong's tagging, lemmas, morphology, and glosses on `get_chapter`, plus single & batch `lookup_lexicon`
+- 📘 **Greek & Hebrew Word Study** — Optional per-word Strong's tagging, lemmas, morphology, and glosses on `get_chapter`, single & batch `lookup_lexicon`, and original-language concordance lookup via `find_word_occurrences`
 - 📚 **List Books & Translations** — Browse all 86 books (OT + NT + Apocrypha) and all 6 editions
 - 🎲 **Random Verse** — With optional book/testament filters
 
@@ -26,6 +26,7 @@ A public MCP (Model Context Protocol) server for Bible verse lookup, chapter rea
 | `compare_translations` | Compare a passage across 2–6 translations in parallel (default: `bsb`, `web`, `kjv`) |
 | `search_bible` | Full-text search with `book`, `testament` (`OT`, `NT`, `AP`, `OT,NT`), `limit`, and `offset` |
 | `lookup_lexicon` | Look up Greek (`G*`) or Hebrew (`H*`) Strong's lexicon entries by single `id` or batch `ids` |
+| `find_word_occurrences` | Find all verses where a Greek (`G*`) or Hebrew (`H*`) Strong's word occurs, with book distribution, contextual glosses, and book/pagination filters |
 | `list_books` | List Bible books with chapter counts, filterable by testament |
 | `list_translations` | Show all available translations |
 | `get_random_verse` | Get a random verse, optionally filtered by book or testament |
@@ -79,7 +80,7 @@ npm run deploy
 
 1. Go to **Claude.ai Settings → Connectors**
 2. Add the MCP server URL: `https://mcp.lucetbible.com/mcp`
-3. All 9 Bible tools and 3 prompts will be available in your conversations
+3. All 11 Bible tools and 3 prompts will be available in your conversations
 
 ## Cursor / Agent Plugin
 
@@ -110,6 +111,7 @@ Once connected, you can ask your AI assistant things like:
 - "Compare John 3:16 across BSB, WEB, KJV, and SBLGNT"
 - "Read Romans 14:14, 22-23" (comma-separated with context inheritance)
 - "Look up Strong's G25 (agapaō) and H7225 (reshit) in the lexicon"
+- "Find every verse where Strong's G25 (agapaō) occurs in the Gospel of John"
 - "Get John 3 in SBLGNT with word-study tagging"
 - "Search the 66-book Bible (OT,NT) for 'faith'"
 - "Read Genesis 1:1 in WLC Hebrew"

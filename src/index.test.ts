@@ -273,4 +273,81 @@ describe("Worker /mcp X-Lucet-Client-IP forwarding to BIBLE_API", () => {
 
     assert.deepEqual(capturedHeaders, ["198.51.100.10", "203.0.113.20", null]);
   });
+
+  it("forwards cf-connecting-ip as X-Lucet-Client-IP for find_word_occurrences requests", async () => {
+    const captured: Array<{ url: string; clientIp: string | null }> = [];
+    const env: Env = {
+      BIBLE_API: {
+        fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+          captured.push({
+            url: String(input),
+            clientIp: new Headers(init?.headers).get("x-lucet-client-ip"),
+          });
+          return new Response(
+            JSON.stringify({
+              entry: {
+                strong: "G25",
+                lemma: "ἀγαπάω",
+                language: "grc",
+                transliteration: "agapaō",
+                gloss: "to love",
+              },
+              source: "sblgnt",
+              translation: "bsb",
+              totalVerses: 1,
+              totalOccurrences: 1,
+              highFrequency: false,
+              bookFilter: null,
+              filteredVerses: 1,
+              limit: 20,
+              offset: 0,
+              books: [{ bookId: "JHN", bookName: "John", verseCount: 1, occurrenceCount: 1 }],
+              occurrences: [
+                {
+                  bookId: "JHN",
+                  bookName: "John",
+                  chapter: 3,
+                  verse: 16,
+                  sourceChapter: 3,
+                  sourceVerse: 16,
+                  text: "For God so loved the world.",
+                  gloss: "loved",
+                  matchCount: 1,
+                },
+              ],
+              attribution: "STEPBible TAGNT",
+            }),
+            {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            }
+          );
+        },
+      } as unknown as Fetcher,
+    };
+
+    const res = await worker.fetch(
+      createMcpToolCallRequest(
+        "find_word_occurrences",
+        { id: "G25", book: "John" },
+        {
+          "cf-connecting-ip": "198.51.100.88",
+          "x-forwarded-for": "10.0.0.5",
+        }
+      ),
+      env,
+      mockCtx
+    );
+
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("X-Content-Type-Options"), "nosniff");
+    const body = await res.text();
+    assert.match(body, /ἀγαπάω/);
+    assert.deepEqual(captured, [
+      {
+        url: "https://internal/v1/lexicon/G25/occurrences?translation=bsb&book=John&limit=20",
+        clientIp: "198.51.100.88",
+      },
+    ]);
+  });
 });

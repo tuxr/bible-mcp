@@ -196,6 +196,11 @@ describe("MCP tool handlers (integration)", () => {
       expected: expectedMcpError,
     },
     {
+      tool: "find_word_occurrences",
+      args: { id: "G25" },
+      expected: expectedMcpError,
+    },
+    {
       tool: "read_bible",
       args: { reference: "John 3:16" },
       expected: expectedMcpAppError,
@@ -793,7 +798,7 @@ describe("MCP tool annotations, new tools, prompts, and resources", () => {
   it("publishes accurate readOnly/idempotent/destructive/openWorld annotations on all tools", async () => {
     const server = createBibleDataServer();
     const { tools } = await withMcpClient(server, (client) => client.listTools());
-    assert.equal(tools.length, 10);
+    assert.equal(tools.length, 11);
 
     for (const tool of tools) {
       assert.ok(tool.annotations, `expected annotations on ${tool.name}`);
@@ -1075,3 +1080,369 @@ for (const empty of [true, false]) {
     assert.match(JSON.stringify(result.content), empty ? /No cross-references/ : /Romans 5:8.*God demonstrates.*More related/);
   });
 }
+
+describe("find_word_occurrences", () => {
+  const MOCK_G25_OCCURRENCES = {
+    entry: {
+      strong: "G25",
+      lemma: "ἀγαπάω",
+      language: "grc",
+      transliteration: "agapaō",
+      gloss: "to love",
+    },
+    source: "sblgnt" as const,
+    translation: "bsb",
+    totalVerses: 135,
+    totalOccurrences: 143,
+    highFrequency: false,
+    bookFilter: null as string | null,
+    filteredVerses: 135,
+    limit: 20,
+    offset: 0,
+    books: [
+      { bookId: "MAT", bookName: "Matthew", verseCount: 8, occurrenceCount: 8 },
+      { bookId: "JHN", bookName: "John", verseCount: 28, occurrenceCount: 37 },
+      { bookId: "1JN", bookName: "1 John", verseCount: 22, occurrenceCount: 28 },
+      { bookId: "LUK", bookName: "Luke", verseCount: 11, occurrenceCount: 13 },
+      { bookId: "EPH", bookName: "Ephesians", verseCount: 9, occurrenceCount: 10 },
+      { bookId: "ROM", bookName: "Romans", verseCount: 8, occurrenceCount: 9 },
+      { bookId: "1CO", bookName: "1 Corinthians", verseCount: 5, occurrenceCount: 5 },
+      { bookId: "2CO", bookName: "2 Corinthians", verseCount: 5, occurrenceCount: 5 },
+      { bookId: "MRK", bookName: "Mark", verseCount: 5, occurrenceCount: 5 },
+      { bookId: "REV", bookName: "Revelation", verseCount: 4, occurrenceCount: 4 },
+    ],
+    occurrences: [
+      {
+        bookId: "JHN",
+        bookName: "John",
+        chapter: 3,
+        verse: 16,
+        sourceChapter: 3,
+        sourceVerse: 16,
+        text: "For God so loved the world that He gave His one and only Son.",
+        gloss: "loved",
+        matchCount: 1,
+      },
+      {
+        bookId: "1JN",
+        bookName: "1 John",
+        chapter: 4,
+        verse: 8,
+        sourceChapter: 4,
+        sourceVerse: 8,
+        text: "Whoever does not love does not know God, because God is love.",
+        gloss: "loves",
+        matchCount: 2,
+      },
+    ],
+    attribution: "STEPBible TAGNT (CC BY 4.0) · SBLGNT (CC BY 4.0) · BSB",
+  };
+
+  it("renders lemma, transliteration, gloss, totals, top books, occurrences, pagination, and attribution", async () => {
+    const { fetchApi, requestedPaths } = createRouteMockFetchApi((path) => {
+      if (path.startsWith("/lexicon/G25/occurrences")) {
+        return MOCK_G25_OCCURRENCES;
+      }
+      return "NOT_FOUND";
+    });
+
+    const result = await callMcpTool(createServer(fetchApi), "find_word_occurrences", {
+      id: "g0025",
+    });
+
+    assert.equal(result.isError, undefined);
+    assert.deepEqual(requestedPaths, [
+      "/lexicon/G25/occurrences?translation=bsb&limit=20",
+    ]);
+
+    const text = (result.content as Array<{ type: string; text: string }>)[0].text;
+    assert.match(text, /^### G25 — ἀγαπάω \(agapaō\)/);
+    assert.match(text, /\*\*Gloss:\*\* to love · \*\*Source:\*\* SBLGNT · \*\*Translation:\*\* BSB/);
+    assert.match(text, /\*\*Occurrences:\*\* 143 occurrences across 135 verses/);
+    // Top books sorted by occurrenceCount desc and capped at 8 with overflow count
+    assert.match(text, /\*\*Top books:\*\* John \(37×, 28 verses\), 1 John \(28×, 22 verses\).*\(\+2 more\)/);
+    assert.doesNotMatch(text, /High-frequency word/);
+    assert.match(text, /1\. \*\*John 3:16\*\* — For God so loved the world.*_\(gloss: "loved"\)_/);
+    assert.match(text, /2\. \*\*1 John 4:8\*\* — Whoever does not love.*_\(gloss: "loves"; 2×\)_/);
+    assert.match(text, /Showing 1–2 of 135 verses \(use `offset: 2` for more\)/);
+    assert.match(text, /STEPBible TAGNT \(CC BY 4\.0\)/);
+  });
+
+  it("supports book filtering and suppresses high-frequency guidance when bookFilter is active", async () => {
+    const { fetchApi, requestedPaths } = createRouteMockFetchApi((path) => {
+      if (path.startsWith("/lexicon/G2316/occurrences")) {
+        return {
+          ...MOCK_G25_OCCURRENCES,
+          entry: {
+            strong: "G2316",
+            lemma: "θεός",
+            language: "grc",
+            transliteration: "theos",
+            gloss: "God",
+          },
+          source: "tcgnt" as const,
+          translation: "kjv",
+          totalVerses: 1115,
+          totalOccurrences: 1317,
+          highFrequency: true,
+          bookFilter: "JHN",
+          filteredVerses: 73,
+          limit: 10,
+          offset: 20,
+          books: [
+            { bookId: "ACT", bookName: "Acts", verseCount: 149, occurrenceCount: 166 },
+            { bookId: "JHN", bookName: "John", verseCount: 73, occurrenceCount: 83 },
+          ],
+          occurrences: [MOCK_G25_OCCURRENCES.occurrences[0]],
+        };
+      }
+      return "NOT_FOUND";
+    });
+
+    const result = await callMcpTool(createServer(fetchApi), "find_word_occurrences", {
+      id: "G2316",
+      book: " John ",
+      translation: "KJV",
+      source: "TCGNT",
+      limit: 10,
+      offset: 20,
+    });
+
+    assert.equal(result.isError, undefined);
+    assert.deepEqual(requestedPaths, [
+      "/lexicon/G2316/occurrences?translation=kjv&source=tcgnt&book=John&limit=10&offset=20",
+    ]);
+
+    const text = (result.content as Array<{ type: string; text: string }>)[0].text;
+    assert.match(text, /\*\*Gloss:\*\* God · \*\*Source:\*\* TCGNT · \*\*Translation:\*\* KJV/);
+    assert.match(text, /\*\*Filtered to John:\*\* 83 occurrences across 73 verses/);
+    assert.doesNotMatch(text, /High-frequency word/);
+    assert.match(text, /21\. \*\*John 3:16\*\*/);
+    assert.match(text, /Showing 21–21 of 73 verses \(use `offset: 21` for more\)/);
+  });
+
+  it("displays high-frequency guidance when highFrequency is true and no book filter is applied", async () => {
+    const { fetchApi } = createRouteMockFetchApi(() => ({
+      ...MOCK_G25_OCCURRENCES,
+      entry: {
+        strong: "G2316",
+        lemma: "θεός",
+        language: "grc",
+        transliteration: "theos",
+        gloss: "God",
+      },
+      totalVerses: 1115,
+      totalOccurrences: 1317,
+      highFrequency: true,
+      bookFilter: null,
+      filteredVerses: 1115,
+      books: [
+        { bookId: "ACT", bookName: "Acts", verseCount: 149, occurrenceCount: 166 },
+        { bookId: "ROM", bookName: "Romans", verseCount: 130, occurrenceCount: 153 },
+      ],
+      occurrences: [MOCK_G25_OCCURRENCES.occurrences[0]],
+    }));
+
+    const result = await callMcpTool(createServer(fetchApi), "find_word_occurrences", {
+      id: "G2316",
+    });
+
+    assert.equal(result.isError, undefined);
+    const text = (result.content as Array<{ type: string; text: string }>)[0].text;
+    assert.match(text, /> \*\*Note:\*\* High-frequency word \(1317 occurrences across 1115 verses\)\. Pass `book` \(e\.g\., `book: "Acts"`\) to narrow results to a specific book\./);
+  });
+
+  it("notes source versification differences for Hebrew WLC occurrences and handles empty results", async () => {
+    const { fetchApi } = createRouteMockFetchApi((path) => {
+      if (path.includes("book=Obadiah")) {
+        return {
+          entry: { strong: "H7225", lemma: "רֵאשִׁית", language: "he", transliteration: "reshit", gloss: "beginning" },
+          source: "wlc",
+          translation: "bsb",
+          totalVerses: 50,
+          totalOccurrences: 51,
+          highFrequency: false,
+          bookFilter: "Obadiah",
+          filteredVerses: 0,
+          limit: 20,
+          offset: 0,
+          books: [{ bookId: "GEN", bookName: "Genesis", verseCount: 1, occurrenceCount: 1 }],
+          occurrences: [],
+          attribution: "OSHB (CC BY 4.0)",
+        };
+      }
+      return {
+        entry: { strong: "H7225", lemma: "רֵאשִׁית", language: "he", transliteration: "reshit", gloss: "beginning" },
+        source: "wlc",
+        translation: "web",
+        totalVerses: 1,
+        totalOccurrences: 1,
+        highFrequency: false,
+        bookFilter: null,
+        filteredVerses: 1,
+        limit: 20,
+        offset: 0,
+        books: [{ bookId: "PSA", bookName: "Psalms", verseCount: 1, occurrenceCount: 1 }],
+        occurrences: [
+          {
+            bookId: "PSA",
+            bookName: "Psalms",
+            chapter: 51,
+            verse: 1,
+            sourceChapter: 51,
+            sourceVerse: 3,
+            text: "Have mercy on me, God, according to your loving kindness.",
+            gloss: "first",
+            matchCount: 1,
+          },
+        ],
+        attribution: "OSHB (CC BY 4.0)",
+      };
+    });
+
+    const versRes = await callMcpTool(createServer(fetchApi), "find_word_occurrences", {
+      id: "H7225",
+      source: "wlc",
+      translation: "web",
+    });
+    assert.equal(versRes.isError, undefined);
+    const versText = (versRes.content as Array<{ type: string; text: string }>)[0].text;
+    assert.match(versText, /1\. \*\*Psalms 51:1\*\* \(WLC 51:3\) — Have mercy on me/);
+    assert.match(versText, /Showing 1–1 of 1 verse$/m);
+
+    const emptyRes = await callMcpTool(createServer(fetchApi), "find_word_occurrences", {
+      id: "H7225",
+      book: "Obadiah",
+    });
+    assert.equal(emptyRes.isError, undefined);
+    const emptyText = (emptyRes.content as Array<{ type: string; text: string }>)[0].text;
+    assert.match(emptyText, /No occurrences found in Obadiah\./);
+    assert.match(emptyText, /Showing 0 of 0 verses/);
+  });
+
+  it("rejects invalid Strong's IDs, out-of-range pagination, and offset + limit > 1000 without calling upstream", async () => {
+    const { fetchApi, requestedPaths } = createRouteMockFetchApi(() => MOCK_G25_OCCURRENCES);
+    const server = createServer(fetchApi);
+
+    // Invalid Strong's IDs
+    for (const badId of ["   ", "not-a-strong", "X123", "G0", "G25A"]) {
+      const res = await callMcpTool(server, "find_word_occurrences", { id: badId });
+      assert.equal(res.isError, true, `expected error for id="${badId}"`);
+      const text = (res.content as Array<{ type: string; text: string }>)[0].text;
+      assert.match(text, /Invalid Strong's lexicon ID/);
+    }
+
+    // Zod schema rejections (empty id, invalid source, limit 0 / 51, offset -1 / 976)
+    const invalidInputs: Array<Record<string, unknown>> = [
+      { id: "" },
+      { id: "G25", source: "kjv" },
+      { id: "G25", limit: 0 },
+      { id: "G25", limit: 51 },
+      { id: "G25", offset: -1 },
+      { id: "G25", offset: 976 },
+    ];
+    for (const args of invalidInputs) {
+      const res = await callMcpTool(server, "find_word_occurrences", args);
+      assert.equal(res.isError, true, `expected schema error for ${JSON.stringify(args)}`);
+    }
+
+    // Window overflow: offset + limit > 1000
+    const windowOver = await callMcpTool(server, "find_word_occurrences", {
+      id: "G25",
+      offset: 960,
+      limit: 50,
+    });
+    assert.equal(windowOver.isError, true);
+    assert.match(
+      (windowOver.content as Array<{ type: string; text: string }>)[0].text,
+      /offset \+ limit must not exceed 1000/
+    );
+
+    assert.equal(requestedPaths.length, 0);
+
+    // Boundary: offset 975 + limit 25 === 1000 is allowed
+    const atBoundary = await callMcpTool(server, "find_word_occurrences", {
+      id: "G25",
+      offset: 975,
+      limit: 25,
+    });
+    assert.equal(atBoundary.isError, undefined);
+    assert.equal(requestedPaths.length, 1);
+  });
+
+  it("handles 404 not-found and specific API error responses cleanly", async () => {
+    const { fetchApi } = createRouteMockFetchApi((path) => {
+      if (path.startsWith("/lexicon/G99999/occurrences")) {
+        return "NOT_FOUND";
+      }
+      if (path.startsWith("/lexicon/G25/occurrences") && path.includes("book=FakeBook")) {
+        return { error: "Unknown book: FakeBook" };
+      }
+      return "NOT_FOUND";
+    });
+
+    const missing = await callMcpTool(createServer(fetchApi), "find_word_occurrences", {
+      id: "G99999",
+    });
+    assert.equal(missing.isError, true);
+    assert.match(
+      (missing.content as Array<{ type: string; text: string }>)[0].text,
+      /Could not find lexicon entry: G99999/
+    );
+
+    const unknownBook = await callMcpTool(createServer(fetchApi), "find_word_occurrences", {
+      id: "G25",
+      book: "FakeBook",
+    });
+    assert.equal(unknownBook.isError, true);
+    assert.match(
+      (unknownBook.content as Array<{ type: string; text: string }>)[0].text,
+      /Unknown book: FakeBook/
+    );
+  });
+
+  it("handles window-capped pagination footer and empty high-offset pages", async () => {
+    const { fetchApi } = createRouteMockFetchApi((path) => {
+      if (path.includes("offset=975")) {
+        return {
+          ...MOCK_G25_OCCURRENCES,
+          totalVerses: 1115,
+          totalOccurrences: 1317,
+          highFrequency: true,
+          bookFilter: null,
+          filteredVerses: 1115,
+          limit: 25,
+          offset: 975,
+          occurrences: Array.from({ length: 25 }, () => MOCK_G25_OCCURRENCES.occurrences[0]),
+        };
+      }
+      return {
+        ...MOCK_G25_OCCURRENCES,
+        totalVerses: 135,
+        totalOccurrences: 143,
+        filteredVerses: 135,
+        limit: 20,
+        offset: 200,
+        occurrences: [],
+      };
+    });
+
+    const capped = await callMcpTool(createServer(fetchApi), "find_word_occurrences", {
+      id: "G25",
+      offset: 975,
+      limit: 25,
+    });
+    assert.equal(capped.isError, undefined);
+    const cappedText = (capped.content as Array<{ type: string; text: string }>)[0].text;
+    assert.match(cappedText, /Showing 976–1000 of 1115 verses \(pagination window capped at 1000; pass `book` to narrow results\)/);
+
+    const highOffset = await callMcpTool(createServer(fetchApi), "find_word_occurrences", {
+      id: "G25",
+      offset: 200,
+    });
+    assert.equal(highOffset.isError, undefined);
+    const highOffsetText = (highOffset.content as Array<{ type: string; text: string }>)[0].text;
+    assert.match(highOffsetText, /No occurrences on this page \(offset 200 exceeds 135 matching verses\)\./);
+    assert.match(highOffsetText, /Showing 0 of 135 verses/);
+  });
+});

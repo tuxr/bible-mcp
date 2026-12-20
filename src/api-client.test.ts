@@ -2,6 +2,8 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   apiErrorFromBody,
+  buildLexiconOccurrencesPath,
+  classifyCacheBucket,
   computeRetryDelayMs,
   createFetchApi,
   DEFAULT_MAX_RATE_LIMIT_RETRIES,
@@ -16,10 +18,13 @@ import {
   GENERIC_TIMEOUT,
   GENERIC_UNREACHABLE,
   GENERIC_UNAVAILABLE,
+  getLexiconOccurrences,
   isApiError,
   isRateLimitError,
+  normalizeLexiconId,
   parseRetryAfter,
   shouldRetryRateLimit,
+  type LexiconOccurrencesResponse,
 } from "./api-client.ts";
 import { createTestFetchApi, mockResponse } from "./test-helpers.ts";
 
@@ -1277,5 +1282,169 @@ describe("createFetchApi client IP forwarding and upstream timeout", () => {
 
     const result = await fetchApi("/random");
     assert.deepEqual(result, { error: GENERIC_TIMEOUT });
+  });
+});
+
+describe("normalizeLexiconId and getLexiconOccurrences", () => {
+  const sampleOccurrences: LexiconOccurrencesResponse = {
+    entry: {
+      strong: "G25",
+      lemma: "ἀγαπάω",
+      language: "grc",
+      transliteration: "agapaō",
+      gloss: "to love",
+    },
+    source: "sblgnt",
+    translation: "bsb",
+    totalVerses: 135,
+    totalOccurrences: 143,
+    highFrequency: false,
+    bookFilter: null,
+    filteredVerses: 135,
+    limit: 20,
+    offset: 0,
+    books: [
+      { bookId: "JHN", bookName: "John", verseCount: 28, occurrenceCount: 37 },
+    ],
+    occurrences: [
+      {
+        bookId: "JHN",
+        bookName: "John",
+        chapter: 3,
+        verse: 16,
+        sourceChapter: 3,
+        sourceVerse: 16,
+        text: "For God so loved the world that He gave His one and only Son.",
+        gloss: "loved",
+        matchCount: 1,
+      },
+    ],
+    attribution: "STEPBible TAGNT (CC BY 4.0) · SBLGNT (CC BY 4.0)",
+  };
+
+  it("normalizes valid Strong's IDs and rejects invalid inputs", () => {
+    assert.equal(normalizeLexiconId("G25"), "G25");
+    assert.equal(normalizeLexiconId(" g0025 "), "G25");
+    assert.equal(normalizeLexiconId("h07225"), "H7225");
+    assert.equal(normalizeLexiconId("h1254a"), "H1254A");
+    assert.equal(normalizeLexiconId(""), undefined);
+    assert.equal(normalizeLexiconId("   "), undefined);
+    assert.equal(normalizeLexiconId("G0"), undefined);
+    assert.equal(normalizeLexiconId("H0000"), undefined);
+    assert.equal(normalizeLexiconId("X123"), undefined);
+    assert.equal(normalizeLexiconId("G25A"), undefined);
+    assert.equal(normalizeLexiconId("not-an-id"), undefined);
+  });
+
+  it("builds canonical occurrence paths and classifies them into the content cache bucket", () => {
+    assert.equal(
+      buildLexiconOccurrencesPath("g0025"),
+      "/lexicon/G25/occurrences"
+    );
+    const fullPath = buildLexiconOccurrencesPath(" h07225 ", {
+      translation: " WEB ",
+      source: "wlc",
+      book: " Genesis ",
+      limit: 20,
+      offset: 40,
+    });
+    assert.equal(
+      fullPath,
+      "/lexicon/H7225/occurrences?translation=web&source=wlc&book=Genesis&limit=20&offset=40"
+    );
+    assert.equal(classifyCacheBucket(fullPath), "content");
+  });
+
+  it("forwards query params and X-Lucet-Client-IP via getLexiconOccurrences", async () => {
+    const captured: Array<{ url: string; clientIp: string | null }> = [];
+    const fetchApi = createTestFetchApi(
+      async (input, init) => {
+        captured.push({
+          url: String(input),
+          clientIp: new Headers(init?.headers).get("x-lucet-client-ip"),
+        });
+        return mockResponse({
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          body: JSON.stringify(sampleOccurrences),
+        });
+      },
+      {},
+      { BIBLE_API_URL: "https://api.example.com" }
+    );
+
+    const result = await getLexiconOccurrences(
+      fetchApi,
+      "g25",
+      { translation: "bsb", source: "sblgnt", book: "John", limit: 20, offset: 0 },
+      "198.51.100.77"
+    );
+
+    assert.deepEqual(result, sampleOccurrences);
+    assert.deepEqual(captured, [
+      {
+        url: "https://api.example.com/v1/lexicon/G25/occurrences?translation=bsb&source=sblgnt&book=John&limit=20&offset=0",
+        clientIp: "198.51.100.77",
+      },
+    ]);
+  });
+
+  it("caches and coalesces concurrent getLexiconOccurrences calls in the content LRU bucket", async () => {
+    let calls = 0;
+    const fetchApi = createFetchApi(
+      {},
+      async () => {
+        calls++;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return mockResponse({
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          body: JSON.stringify(sampleOccurrences),
+        });
+      },
+      { maxRateLimitRetries: 0, enableCache: true, cacheLimits: { content: 2 } }
+    );
+
+    const [a, b] = await Promise.all([
+      getLexiconOccurrences(fetchApi, "G25", { translation: "bsb", limit: 20 }),
+      getLexiconOccurrences(fetchApi, "g0025", { translation: "BSB", limit: 20 }),
+    ]);
+    const c = await getLexiconOccurrences(fetchApi, "G25", { translation: "bsb", limit: 20 });
+
+    assert.deepEqual(a, sampleOccurrences);
+    assert.deepEqual(b, sampleOccurrences);
+    assert.deepEqual(c, sampleOccurrences);
+    assert.equal(calls, 1);
+  });
+
+  it("returns structured API errors on 404 and 429 from getLexiconOccurrences", async () => {
+    const notFoundApi = createTestFetchApi(async () =>
+      mockResponse({
+        ok: false,
+        status: 404,
+        statusText: "Not Found",
+        body: '{"error":"Lexicon entry not found: G99999"}',
+      })
+    );
+    const notFound = await getLexiconOccurrences(notFoundApi, "G99999");
+    assert.deepEqual(notFound, { error: "Lexicon entry not found: G99999" });
+
+    const rateLimitedApi = createTestFetchApi(async () =>
+      mockResponse({
+        ok: false,
+        status: 429,
+        statusText: "Too Many Requests",
+        body: "",
+        headers: { "Retry-After": "30" },
+      })
+    );
+    const rateLimited = await getLexiconOccurrences(rateLimitedApi, "G25");
+    assert.deepEqual(rateLimited, {
+      error: "Rate limit exceeded. Please try again in 30 seconds.",
+      rateLimited: true,
+      retryAfterSeconds: 30,
+    });
   });
 });
