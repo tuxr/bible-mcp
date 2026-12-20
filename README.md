@@ -20,7 +20,7 @@ A public MCP (Model Context Protocol) server for Bible verse lookup, chapter rea
 | Tool | Description |
 |------|-------------|
 | `read_bible` | Interactive MCP App reader with book/chapter browser, red-letter Jesus segments, RTL Hebrew support, and translation toggle |
-| `get_cross_references` | Ranked related passages for one verse with previews (OpenBible.info, CC BY 4.0). |
+| `get_cross_references` | Ranked related passages for one verse with previews, `limit`/`offset` pagination, automatic `bsb` fallback for single-testament editions (`wlc`, `sblgnt`, `tcgnt`), and optional `ref_versification="wlc"` (OpenBible.info, CC BY 4.0) |
 | `get_verse` | Fetch verses by reference (e.g., `"John 3:16"`, `"Romans 8:28-39"`, `"Romans 14:14, 22-23"`) |
 | `get_chapter` | Get a full chapter with prev/next navigation hints and optional `include_words=true` word-study tagging |
 | `compare_translations` | Compare a passage across 2–6 translations in parallel (default: `bsb`, `web`, `kjv`) |

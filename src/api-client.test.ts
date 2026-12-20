@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   apiErrorFromBody,
+  buildCrossReferencesPath,
   buildLexiconOccurrencesPath,
   classifyCacheBucket,
   computeRetryDelayMs,
@@ -18,12 +19,14 @@ import {
   GENERIC_TIMEOUT,
   GENERIC_UNREACHABLE,
   GENERIC_UNAVAILABLE,
+  getCrossReferences,
   getLexiconOccurrences,
   isApiError,
   isRateLimitError,
   normalizeLexiconId,
   parseRetryAfter,
   shouldRetryRateLimit,
+  type CrossReferencesResponse,
   type LexiconOccurrencesResponse,
 } from "./api-client.ts";
 import { createTestFetchApi, mockResponse } from "./test-helpers.ts";
@@ -1446,5 +1449,96 @@ describe("normalizeLexiconId and getLexiconOccurrences", () => {
       rateLimited: true,
       retryAfterSeconds: 30,
     });
+  });
+});
+
+describe("buildCrossReferencesPath and getCrossReferences", () => {
+  it("builds query paths with automatic fallback=bsb for single-testament editions", () => {
+    assert.equal(
+      buildCrossReferencesPath("John 3:16"),
+      "/cross-references/John%203%3A16"
+    );
+    assert.equal(
+      buildCrossReferencesPath("John 3:16", { translation: "WEB", limit: 10, offset: 0 }),
+      "/cross-references/John%203%3A16?translation=web&limit=10"
+    );
+    assert.equal(
+      buildCrossReferencesPath("John 3:16", { translation: "bsb", limit: 5, offset: 15 }),
+      "/cross-references/John%203%3A16?translation=bsb&limit=5&offset=15"
+    );
+    for (const edition of ["wlc", "sblgnt", "tcgnt", " WLC ", "SBLGNT"]) {
+      const normalized = edition.trim().toLowerCase();
+      const targetSuffix = normalized === "wlc" ? "&target_versification=wlc" : "";
+      assert.equal(
+        buildCrossReferencesPath("Psalm 51:1", { translation: edition }),
+        `/cross-references/Psalm%2051%3A1?translation=${normalized}&fallback=bsb${targetSuffix}`
+      );
+    }
+    assert.equal(
+      buildCrossReferencesPath("Psalm 51:3", {
+        translation: "wlc",
+        limit: 10,
+        offset: 20,
+        refVersification: "wlc",
+      }),
+      "/cross-references/Psalm%2051%3A3?translation=wlc&fallback=bsb&target_versification=wlc&limit=10&offset=20&ref_versification=wlc"
+    );
+    assert.equal(
+      buildCrossReferencesPath("Psalm 51:1", {
+        translation: "wlc",
+        refVersification: "english",
+      }),
+      "/cross-references/Psalm%2051%3A1?translation=wlc&fallback=bsb&target_versification=wlc"
+    );
+  });
+
+  it("fetches cross-references via getCrossReferences and forwards clientIp", async () => {
+    const sampleResponse: CrossReferencesResponse = {
+      reference: "John 3:16",
+      translation: "sblgnt",
+      limit: 5,
+      offset: 5,
+      has_more: true,
+      references: [
+        {
+          reference: "Genesis 22:2",
+          text: "Take your son...",
+          text_translation: "bsb",
+          preview_truncated: false,
+        },
+      ],
+    };
+    const captured: Array<{ url: string; clientIp: string | null }> = [];
+    const fetchApi = createTestFetchApi(
+      async (input, init) => {
+        captured.push({
+          url: String(input),
+          clientIp: new Headers(init?.headers).get("x-lucet-client-ip"),
+        });
+        return mockResponse({
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          body: JSON.stringify(sampleResponse),
+        });
+      },
+      {},
+      { BIBLE_API_URL: "https://api.example.com" }
+    );
+
+    const result = await getCrossReferences(
+      fetchApi,
+      "John 3:16",
+      { translation: "sblgnt", limit: 5, offset: 5 },
+      "203.0.113.10"
+    );
+
+    assert.deepEqual(result, sampleResponse);
+    assert.deepEqual(captured, [
+      {
+        url: "https://api.example.com/v1/cross-references/John%203%3A16?translation=sblgnt&fallback=bsb&limit=5&offset=5",
+        clientIp: "203.0.113.10",
+      },
+    ]);
   });
 });
