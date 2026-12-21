@@ -665,9 +665,14 @@ function formatLexiconEntry(entry: LexiconEntry): string {
   return lines.join("\n");
 }
 
+function sanitizeWordMorph(morph?: string): string | undefined {
+  if (!morph) return undefined;
+  return morph.replace(/\s*\|\s*/g, " / ");
+}
+
 function formatAlignedWordPart(part: WordPart): string {
   const form = part.original ?? part.surface;
-  const meta = [part.translit, part.lemma, part.strong, part.morph]
+  const meta = [part.translit, part.lemma, part.strong, sanitizeWordMorph(part.morph)]
     .filter(Boolean)
     .join(", ");
   const gloss = part.gloss ? ` "${part.gloss}"` : "";
@@ -676,21 +681,20 @@ function formatAlignedWordPart(part: WordPart): string {
 
 function formatWordStudyLine(word: VerseWord): string {
   if (word.original) {
-    const meta = [word.translit, word.lemma, word.strong, word.morph]
+    if (word.parts && word.parts.length > 0) {
+      const parts = word.parts.map(formatAlignedWordPart).join(" + ");
+      return `${word.surface} → ${parts}`;
+    }
+    const meta = [word.translit, word.lemma, word.strong, sanitizeWordMorph(word.morph)]
       .filter(Boolean)
       .join(", ");
     const gloss = word.gloss ? ` "${word.gloss}"` : "";
-    const base = meta
+    return meta
       ? `${word.surface} → ${word.original} (${meta})${gloss}`
       : `${word.surface} → ${word.original}${gloss}`;
-    if (word.parts && word.parts.length > 0) {
-      const parts = word.parts.map(formatAlignedWordPart).join(" + ");
-      return `${base} {${parts}}`;
-    }
-    return base;
   }
 
-  const meta = [word.lemma, word.translit, word.strong, word.morph]
+  const meta = [word.lemma, word.translit, word.strong, sanitizeWordMorph(word.morph)]
     .filter(Boolean)
     .join(", ");
   const gloss = word.gloss ? ` "${word.gloss}"` : "";
@@ -701,7 +705,7 @@ function formatWordStudyLine(word: VerseWord): string {
       ? word.parts.map(formatAlignedWordPart).join(" + ")
       : word.parts
           .map((p) => {
-            const pMeta = [p.strong, p.morph].filter(Boolean).join(",");
+            const pMeta = [p.strong, sanitizeWordMorph(p.morph)].filter(Boolean).join(",");
             const pGloss = p.gloss ? ` "${p.gloss}"` : "";
             return `${p.surface}${pMeta ? `(${pMeta})` : ""}${pGloss}`;
           })
@@ -711,9 +715,9 @@ function formatWordStudyLine(word: VerseWord): string {
   return base;
 }
 
-function formatFootnoteRef(ref: { label: string; target: string }): string {
-  const label = ref.label.trim();
-  const target = ref.target.trim();
+function formatFootnoteRef(ref: { label?: string; target?: string }): string {
+  const label = (ref.label ?? "").trim();
+  const target = (ref.target ?? "").trim();
   if (!target || label.toUpperCase() === target.toUpperCase()) {
     return label || target;
   }

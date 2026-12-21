@@ -2453,12 +2453,12 @@ describe("Tracks 1 & 2: Footnotes, BSB aligned words, and new editions (msb, bre
     const verseText = (verseRes.content as Array<{ type: string; text: string }>)[0].text;
     assert.match(
       verseText,
-      /Words: In the beginning → בְּרֵאשִׁ֖ית \(bə·rê·šîṯ, H7225, Prep-b \| N-fs\)/
+      /Words: In the beginning → בְּרֵאשִׁ֖ית \(bə·rê·šîṯ, H7225, Prep-b \/ N-fs\)/
     );
     assert.match(verseText, /God → אֱלֹהִ֑ים \(’ĕ·lō·hîm, H430, N-mp\)/);
     assert.match(
       verseText,
-      /shall not perish → ἀπόληται \(apolētai, G622, V-ASM-3S\) \{μὴ \(mē, G3361, Adv\) \+ ἀπόληται \(apolētai, G622, V-ASM-3S\)\}/
+      /shall not perish → μὴ \(mē, G3361, Adv\) \+ ἀπόληται \(apolētai, G622, V-ASM-3S\)/
     );
     assert.match(verseText, /\| of silver/);
     assert.match(verseText, /H7225 רֵאשִׁית \(reshit\) — beginning, first/);
@@ -2476,7 +2476,7 @@ describe("Tracks 1 & 2: Footnotes, BSB aligned words, and new editions (msb, bre
     const chapterText = (chapterRes.content as Array<{ type: string; text: string }>)[0].text;
     assert.match(
       chapterText,
-      /Words: In the beginning → בְּרֵאשִׁ֖ית \(bə·rê·šîṯ, H7225, Prep-b \| N-fs\)/
+      /Words: In the beginning → בְּרֵאשִׁ֖ית \(bə·rê·šîṯ, H7225, Prep-b \/ N-fs\)/
     );
     assert.match(chapterText, /Footnotes:/);
     assert.match(chapterText, /• v\.1 \[note\]: Or When God began to create/);
