@@ -215,7 +215,139 @@ describe("Worker entrypoint routes and security headers", () => {
   });
 });
 
+describe("Worker /mcp batch and body limits", () => {
+  const toolCall = (id: number) => ({
+    jsonrpc: "2.0",
+    id,
+    method: "tools/call",
+    params: { name: "get_verse", arguments: { reference: `John 3:${id}` } },
+  });
+
+  function createBatchRequest(body: unknown): Request {
+    return new Request("https://mcp.lucetbible.com/mcp", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        "cf-connecting-ip": "203.0.113.7",
+      },
+      body: typeof body === "string" ? body : JSON.stringify(body),
+    });
+  }
+
+  function createCountingEnv(allow: (call: number) => boolean = () => true) {
+    const counts = { limiter: 0, upstream: 0 };
+    const env: Env = {
+      MCP_RATE_LIMITER: {
+        limit: async () => ({ success: allow(++counts.limiter) }),
+      },
+      BIBLE_API: {
+        fetch: async () => {
+          counts.upstream++;
+          return Response.json(MOCK_WEB_VERSE_RESPONSE);
+        },
+      } as unknown as Fetcher,
+    };
+    return { env, counts };
+  }
+
+  it("charges the limiter once per message in a JSON-RPC batch", async () => {
+    const { env, counts } = createCountingEnv();
+
+    const res = await worker.fetch(createBatchRequest([1, 2, 3, 4].map(toolCall)), env, mockCtx);
+    await res.text();
+
+    assert.equal(res.status, 200);
+    assert.equal(counts.limiter, 4);
+    assert.equal(counts.upstream, 4);
+  });
+
+  it("returns 429 without calling upstream when a batch exceeds the remaining allowance", async () => {
+    const { env, counts } = createCountingEnv((call) => call <= 2);
+
+    const res = await worker.fetch(createBatchRequest([1, 2, 3, 4].map(toolCall)), env, mockCtx);
+
+    assert.equal(res.status, 429);
+    assert.equal(res.headers.get("Retry-After"), "60");
+    assert.equal(counts.limiter, 3);
+    assert.equal(counts.upstream, 0);
+  });
+
+  it("rejects batches over the message cap before charging extra batch messages or calling upstream", async () => {
+    const { env, counts } = createCountingEnv();
+    const batch = Array.from({ length: 11 }, (_, i) => toolCall(i + 1));
+
+    const res = await worker.fetch(createBatchRequest(batch), env, mockCtx);
+
+    assert.equal(res.status, 400);
+    assert.equal(res.headers.get("Cache-Control"), "no-store");
+    assert.equal(res.headers.get("X-Content-Type-Options"), "nosniff");
+    const body = (await res.json()) as { error: { code: number; message: string } };
+    assert.equal(body.error.code, -32600);
+    assert.match(body.error.message, /must not exceed 10 messages/);
+    assert.equal(counts.limiter, 1);
+    assert.equal(counts.upstream, 0);
+  });
+
+  it("rejects oversized bodies with 413", async () => {
+    const { env, counts } = createCountingEnv();
+
+    const res = await worker.fetch(createBatchRequest("x".repeat(256 * 1024 + 1)), env, mockCtx);
+
+    assert.equal(res.status, 413);
+    assert.equal(counts.upstream, 0);
+  });
+
+  it("still serves a single tool call and charges it once", async () => {
+    const { env, counts } = createCountingEnv();
+
+    const res = await worker.fetch(createBatchRequest(toolCall(16)), env, mockCtx);
+    const text = await res.text();
+
+    assert.equal(res.status, 200);
+    assert.match(text, /"result"/);
+    assert.equal(counts.limiter, 1);
+    assert.equal(counts.upstream, 1);
+  });
+
+  it("rejects an over-long reference at input validation without calling upstream", async () => {
+    const { env, counts } = createCountingEnv();
+    const call = toolCall(1);
+    call.params.arguments.reference = "x".repeat(501);
+
+    const res = await worker.fetch(createBatchRequest(call), env, mockCtx);
+    const text = await res.text();
+
+    assert.match(text, /Input validation error/);
+    assert.equal(counts.upstream, 0);
+  });
+});
+
 describe("Worker /mcp edge rate limiting", () => {
+  it("keys IPv6 clients on their /64", async () => {
+    const seenKeys: string[] = [];
+    const env: Env = {
+      MCP_RATE_LIMITER: {
+        limit: async ({ key }) => {
+          seenKeys.push(key);
+          return { success: false };
+        },
+      },
+    };
+
+    await worker.fetch(
+      createMcpToolCallRequest(
+        "get_random_verse",
+        {},
+        { "cf-connecting-ip": "2001:db8:12:34:aaaa:bbbb:cccc:dddd" }
+      ),
+      env,
+      mockCtx
+    );
+
+    assert.deepEqual(seenKeys, ["2001:db8:12:34::/64"]);
+  });
+
   it("returns 429 JSON with Retry-After, Cache-Control, and nosniff when rate limit is exceeded", async () => {
     const seenKeys: string[] = [];
     const env: Env = {

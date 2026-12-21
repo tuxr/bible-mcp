@@ -13,7 +13,8 @@ preview_urls = false
 [limits]
 cpu_ms = 250
 
-# Edge rate limiting on /mcp (60 requests per 60 seconds per client IP)
+# Edge rate limiting on /mcp: 60 JSON-RPC messages per 60 seconds per client
+# (one IPv4 address or one IPv6 /64). Each message in a batch counts.
 [[ratelimits]]
 name = "MCP_RATE_LIMITER"
 namespace_id = "3001"
