@@ -1283,7 +1283,7 @@ describe("createFetchApi client IP forwarding and upstream timeout", () => {
     assert.equal(sawHeader, false);
   });
 
-  it("attaches a bounded AbortSignal by default and respects caller-supplied signals", async () => {
+  it("attaches a bounded AbortSignal by default and combines caller-supplied signals with the request timeout", async () => {
     const capturedSignals: Array<AbortSignal | null | undefined> = [];
     const fetchApi = createTestFetchApi(async (_input, init) => {
       capturedSignals.push(init?.signal);
@@ -1300,7 +1300,43 @@ describe("createFetchApi client IP forwarding and upstream timeout", () => {
     await fetchApi("/random", { signal: controller.signal });
 
     assert.ok(capturedSignals[0] instanceof AbortSignal);
-    assert.equal(capturedSignals[1], controller.signal);
+    assert.ok(capturedSignals[1] instanceof AbortSignal);
+    assert.equal(capturedSignals[1]?.aborted, false);
+    controller.abort();
+    assert.equal(capturedSignals[1]?.aborted, true);
+  });
+
+  it("enforces the timeout deadline even when a caller supplies an un-aborted AbortSignal", async () => {
+    const controller = new AbortController();
+    const fetchApi = createTestFetchApi(
+      async (_input, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          const sig = init?.signal;
+          if (!sig) {
+            reject(new Error("expected AbortSignal"));
+            return;
+          }
+          if (sig.aborted) {
+            reject(sig.reason);
+            return;
+          }
+          // Keep the event loop active like a real pending socket (AbortSignal.timeout is unref'd in Node).
+          const pendingSocket = setTimeout(() => {}, 5_000);
+          sig.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(pendingSocket);
+              reject(sig.reason);
+            },
+            { once: true }
+          );
+        }),
+      { timeoutMs: 25, totalTimeoutMs: 50 }
+    );
+
+    const result = await fetchApi("/random", { signal: controller.signal });
+    assert.equal(controller.signal.aborted, false);
+    assert.deepEqual(result, { error: GENERIC_TIMEOUT, retryable: true });
   });
 
   it("returns GENERIC_TIMEOUT when the upstream fetch aborts with TimeoutError", async () => {
@@ -1356,6 +1392,9 @@ describe("normalizeLexiconId and getLexiconOccurrences", () => {
     assert.equal(normalizeLexiconId(" g0025 "), "G25");
     assert.equal(normalizeLexiconId("h07225"), "H7225");
     assert.equal(normalizeLexiconId("h1254a"), "H1254A");
+    assert.equal(normalizeLexiconId("h1254f"), "H1254F");
+    assert.equal(normalizeLexiconId("h1254g"), undefined);
+    assert.equal(normalizeLexiconId("h1254z"), undefined);
     assert.equal(normalizeLexiconId(""), undefined);
     assert.equal(normalizeLexiconId("   "), undefined);
     assert.equal(normalizeLexiconId("G0"), undefined);
@@ -1571,27 +1610,48 @@ describe("buildCrossReferencesPath and getCrossReferences", () => {
 
 describe("Phase 1 M1: Cache-Control respect, bounded TTLs, byte-size eviction, and cache key canonicalization", () => {
   it("parses Cache-Control directives cleanly", () => {
-    assert.deepEqual(parseCacheControl(null), { noStore: false, noCache: false });
-    assert.deepEqual(parseCacheControl("no-store"), { noStore: true, noCache: false });
+    assert.deepEqual(parseCacheControl(null), {
+      noStore: false,
+      noCache: false,
+      private: false,
+    });
+    assert.deepEqual(parseCacheControl("no-store"), {
+      noStore: true,
+      noCache: false,
+      private: false,
+    });
     assert.deepEqual(parseCacheControl("private, No-Store, max-age=60"), {
       noStore: true,
       noCache: false,
+      private: true,
       maxAgeMs: 60_000,
     });
-    assert.deepEqual(parseCacheControl("no-cache"), { noStore: false, noCache: true });
+    assert.deepEqual(parseCacheControl("no-cache"), {
+      noStore: false,
+      noCache: true,
+      private: false,
+    });
+    assert.deepEqual(parseCacheControl("private, max-age=3600"), {
+      noStore: false,
+      noCache: false,
+      private: true,
+      maxAgeMs: 3_600_000,
+    });
     assert.deepEqual(parseCacheControl('public, max-age="120"'), {
       noStore: false,
       noCache: false,
+      private: false,
       maxAgeMs: 120_000,
     });
     assert.deepEqual(parseCacheControl("public, max-age=0"), {
       noStore: false,
       noCache: false,
+      private: false,
       maxAgeMs: 0,
     });
   });
 
-  it("never caches responses with Cache-Control: no-store, no-cache, or max-age=0", async () => {
+  it("never caches responses with Cache-Control: no-store, no-cache, private, or max-age=0", async () => {
     let calls = 0;
     const responses = [
       { headers: { "Cache-Control": "no-store" }, body: '{"occurrences":[],"totalVerses":0}' },
@@ -1628,14 +1688,18 @@ describe("Phase 1 M1: Cache-Control respect, bounded TTLs, byte-size eviction, a
     assert.deepEqual(third, { occurrences: [1], totalVerses: 1 });
     assert.equal(calls, 2);
 
-    // Also verify no-cache and max-age=0 are never cached
+    // Also verify no-cache, private, and max-age=0 are never cached
     let nonCacheCalls = 0;
     const noCacheApi = createFetchApi(
       {},
       async (input) => {
         nonCacheCalls++;
         const url = String(input);
-        const cc = url.includes("no-cache-case") ? "no-cache" : "public, max-age=0";
+        const cc = url.includes("no-cache-case")
+          ? "no-cache"
+          : url.includes("private-case")
+            ? "private, max-age=3600"
+            : "public, max-age=0";
         return mockResponse({
           ok: true,
           status: 200,
@@ -1649,9 +1713,11 @@ describe("Phase 1 M1: Cache-Control respect, bounded TTLs, byte-size eviction, a
 
     await noCacheApi("/verses/no-cache-case");
     await noCacheApi("/verses/no-cache-case");
+    await noCacheApi("/verses/private-case");
+    await noCacheApi("/verses/private-case");
     await noCacheApi("/verses/zero-max-age");
     await noCacheApi("/verses/zero-max-age");
-    assert.equal(nonCacheCalls, 4);
+    assert.equal(nonCacheCalls, 6);
   });
 
   it("enforces bounded default TTLs and caps upstream max-age on metadata and content buckets", async () => {
@@ -1767,7 +1833,7 @@ describe("Phase 1 M1: Cache-Control respect, bounded TTLs, byte-size eviction, a
     assert.equal(calls, 6);
   });
 
-  it("canonicalizes cache keys so equivalent requests share cache entries without mutating upstream paths", async () => {
+  it("canonicalizes cache keys only for upstream-equivalent params and keeps invalid inputs distinct", async () => {
     assert.equal(
       canonicalizeCacheKey("/verses/John%203:16"),
       "/verses/John%203%3A16?translation=web"
@@ -1777,12 +1843,8 @@ describe("Phase 1 M1: Cache-Control respect, bounded TTLs, byte-size eviction, a
       canonicalizeCacheKey("/verses/John%203:16?translation=web&segments=1")
     );
     assert.equal(
-      canonicalizeCacheKey("/chapters/Genesis/1?words=false&translation=KJV"),
-      canonicalizeCacheKey("/chapters/Genesis/1?translation=kjv")
-    );
-    assert.equal(
-      canonicalizeCacheKey("/books?testament=all"),
-      canonicalizeCacheKey("/books")
+      canonicalizeCacheKey("/chapters/Genesis/1?words=true&translation=KJV"),
+      canonicalizeCacheKey("/chapters/Genesis/1?translation=kjv&words=1")
     );
     assert.equal(
       canonicalizeCacheKey("/search?translation=WEB&q=love&offset=0"),
@@ -1801,11 +1863,43 @@ describe("Phase 1 M1: Cache-Control respect, bounded TTLs, byte-size eviction, a
       canonicalizeCacheKey("/cross-references/John%203%3A16?translation=web")
     );
 
+    // Invalid params rejected by upstream must NOT collide with valid omitted-param keys
+    assert.notEqual(
+      canonicalizeCacheKey("/verses/John%203:16?translation="),
+      canonicalizeCacheKey("/verses/John%203:16")
+    );
+    assert.notEqual(
+      canonicalizeCacheKey("/books?testament=ALL"),
+      canonicalizeCacheKey("/books")
+    );
+    assert.notEqual(
+      canonicalizeCacheKey("/chapters/Genesis/1?words=false"),
+      canonicalizeCacheKey("/chapters/Genesis/1")
+    );
+    assert.notEqual(
+      canonicalizeCacheKey("/verses/John%203:16?segments=0"),
+      canonicalizeCacheKey("/verses/John%203:16")
+    );
+
     const requestedUrls: string[] = [];
     const fetchApi = createFetchApi(
       {},
       async (input) => {
-        requestedUrls.push(String(input));
+        const url = String(input);
+        requestedUrls.push(url);
+        if (
+          url.includes("translation=&") ||
+          url.endsWith("translation=") ||
+          url.includes("testament=ALL") ||
+          url.includes("segments=0")
+        ) {
+          return mockResponse({
+            ok: false,
+            status: 400,
+            statusText: "Bad Request",
+            body: '{"error":"Invalid parameter"}',
+          });
+        }
         return mockResponse({
           ok: true,
           status: 200,
@@ -1823,6 +1917,21 @@ describe("Phase 1 M1: Cache-Control respect, bounded TTLs, byte-size eviction, a
       requestedUrls[0],
       "http://localhost:8787/v1/verses/John%203:16?segments=true&translation=WEB"
     );
+
+    // Invalid inputs must NOT hit cache or poison valid concurrent requests
+    const [badTranslation, goodVerse] = await Promise.all([
+      fetchApi("/verses/Genesis%201:1?translation="),
+      fetchApi("/verses/Genesis%201:1"),
+    ]);
+    assert.deepEqual(badTranslation, { error: "Invalid parameter" });
+    assert.deepEqual(goodVerse, { reference: "John 3:16" });
+
+    const [badBooks, goodBooks] = await Promise.all([
+      fetchApi("/books?testament=ALL"),
+      fetchApi("/books"),
+    ]);
+    assert.deepEqual(badBooks, { error: "Invalid parameter" });
+    assert.deepEqual(goodBooks, { reference: "John 3:16" });
   });
 });
 
@@ -1894,8 +2003,9 @@ describe("Phase 1 M6: Total retry deadline and caller AbortError handling", () =
       {},
       async (_input, init) => {
         midFetchCalls++;
+        assert.ok(init?.signal instanceof AbortSignal);
         midController.abort();
-        assert.equal(init?.signal, midController.signal);
+        assert.equal(init?.signal?.aborted, true);
         throw new DOMException("Aborted", "AbortError");
       },
       { maxRateLimitRetries: 2, enableCache: false }
@@ -1963,5 +2073,106 @@ describe("Phase 1 M6: Total retry deadline and caller AbortError handling", () =
     assert.deepEqual(resA, { error: GENERIC_ABORTED, aborted: true });
     assert.deepEqual(resB, { reference: "John 3:16" });
     assert.equal(calls, 2);
+  });
+
+  it("honors a coalesced follower's own AbortSignal immediately without cancelling the leader", async () => {
+    let calls = 0;
+    let releaseLeader: (() => void) | undefined;
+    const leaderGate = new Promise<void>((resolve) => {
+      releaseLeader = resolve;
+    });
+    const fetchApi = createFetchApi(
+      {},
+      async () => {
+        calls++;
+        await leaderGate;
+        return mockResponse({
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          body: '{"reference":"John 3:16"}',
+        });
+      },
+      { maxRateLimitRetries: 0, enableCache: true }
+    );
+
+    const followerController = new AbortController();
+    const leaderPromise = fetchApi("/verses/John%203:16");
+    const followerPromise = fetchApi("/verses/John%203:16", {
+      signal: followerController.signal,
+    });
+
+    // Abort only the follower while leader is still in-flight
+    followerController.abort();
+    const followerResult = await followerPromise;
+    assert.deepEqual(followerResult, { error: GENERIC_ABORTED, aborted: true });
+
+    // Leader completes unaffected with only 1 upstream call
+    releaseLeader?.();
+    const leaderResult = await leaderPromise;
+    assert.deepEqual(leaderResult, { reference: "John 3:16" });
+    assert.equal(calls, 1);
+  });
+
+  it("bounds coalesced follower total latency to totalTimeoutMs across waiting and fallback", async () => {
+    // 1. Follower waiting on a hung leader times out at totalTimeoutMs
+    let releaseHungLeader: (() => void) | undefined;
+    const hungGate = new Promise<void>((resolve) => {
+      releaseHungLeader = resolve;
+    });
+    const hungApi = createFetchApi(
+      {},
+      async () => {
+        await hungGate;
+        return mockResponse({ ok: true, status: 200, statusText: "OK", body: '{"ok":true}' });
+      },
+      { maxRateLimitRetries: 0, enableCache: true, timeoutMs: 500, totalTimeoutMs: 30 }
+    );
+
+    const pLeader = hungApi("/verses/Psalm%2023:1");
+    const pFollower = hungApi("/verses/Psalm%2023:1");
+    const followerRes = await pFollower;
+    assert.deepEqual(followerRes, { error: GENERIC_TIMEOUT, retryable: true });
+    releaseHungLeader?.();
+    await pLeader;
+
+    // 2. Follower fallback after leader's 429 inherits remaining deadline budget (not a fresh totalTimeoutMs)
+    let clock = 0;
+    let calls = 0;
+    let releaseClockLeader: (() => void) | undefined;
+    const clockGate = new Promise<void>((resolve) => {
+      releaseClockLeader = resolve;
+    });
+    const fetchApi = createFetchApi(
+      {},
+      async () => {
+        calls++;
+        await clockGate;
+        // Leader burns the entire 5000ms budget while follower is waiting and returns non-retryable 429
+        clock += 5_500;
+        return mockResponse({
+          ok: false,
+          status: 429,
+          statusText: "Too Many Requests",
+          body: "",
+          headers: { "Retry-After": "60" },
+        });
+      },
+      { maxRateLimitRetries: 0, enableCache: true, totalTimeoutMs: 5_000, now: () => clock }
+    );
+
+    // Both leader and follower start at clock = 0 (deadline = 5000)
+    const pClockLeader = fetchApi("/verses/Romans%208:28");
+    const pClockFollower = fetchApi("/verses/Romans%208:28");
+    releaseClockLeader?.();
+
+    const [leaderRes, fallbackFollowerRes] = await Promise.all([
+      pClockLeader,
+      pClockFollower,
+    ]);
+    assert.equal(isApiError(leaderRes) && leaderRes.rateLimited, true);
+    // Follower's budget is already exhausted after waiting on leader, so it must NOT make a 2nd upstream call
+    assert.deepEqual(fallbackFollowerRes, { error: GENERIC_TIMEOUT, retryable: true });
+    assert.equal(calls, 1);
   });
 });

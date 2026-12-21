@@ -467,12 +467,13 @@ const SINGLE_CHAPTER_BOOK_KEYS = new Set([
 
 /**
  * Detect whether a reference is a single chapter reference (e.g., "Genesis 1",
- * "Psalm 23", "1 John 3") vs a verse, range, or comma-separated reference
- * (e.g., "John 3:16", "Jude 1", "Jude 5", "PS2 1", "Psalm 23, 24", "Romans 8:28-39").
+ * "Psalm 23", "1 John 3", "Jude 1", "PS2 1") vs a verse, range, or comma-separated
+ * reference (e.g., "John 3:16", "Jude 5", "PS2 5", "Psalm 23, 24", "Romans 8:28-39").
  *
- * Single-chapter books (Jude, Philemon, Obadiah, 2/3 John, PS2, etc.) always
- * return `{ isChapter: false }` so `<Book> <N>` (including `"Jude 1"`) routes
- * through `/verses/...` consistently between `read_bible` and `get_verse`.
+ * For single-chapter books (Jude, Philemon, Obadiah, 2/3 John, PS2, etc.),
+ * `<Book> 1` routes `read_bible` to `/chapters/<Book>/1` so the interactive reader
+ * gets full chapter view + prev/next navigation, while `<Book> N` (N > 1) routes
+ * to `/verses/...`. (`get_verse` always uses `/verses/...` directly.)
  */
 export function isChapterReference(
   reference: string
@@ -490,7 +491,7 @@ export function isChapterReference(
     const chapter = Number.parseInt(match[2], 10);
     if (Number.isInteger(chapter) && chapter > 0) {
       const bookKey = book.toLowerCase().replace(/[^a-z0-9]/g, "");
-      if (SINGLE_CHAPTER_BOOK_KEYS.has(bookKey)) {
+      if (chapter > 1 && SINGLE_CHAPTER_BOOK_KEYS.has(bookKey)) {
         return { isChapter: false };
       }
       return { isChapter: true, book, chapter };
@@ -1084,7 +1085,17 @@ Examples: id="G25", id="H7225", ids=["G25", "G2316", "G2889"]`,
         entriesByNormalizedId.set(normKey, entry);
       }
 
-      const foundEntries = Array.from(entriesByNormalizedId.values());
+      const foundEntries: LexiconEntry[] = [];
+      const missing: string[] = [];
+      for (const reqId of normalized) {
+        const entry = entriesByNormalizedId.get(reqId);
+        if (entry) {
+          foundEntries.push(entry);
+        } else {
+          missing.push(reqId);
+        }
+      }
+
       if (foundEntries.length === 0) {
         return formatToolError(
           { error: "not found" },
@@ -1093,7 +1104,6 @@ Examples: id="G25", id="H7225", ids=["G25", "G2316", "G2889"]`,
       }
 
       const lines = foundEntries.map(formatLexiconEntry);
-      const missing = normalized.filter((reqId) => !entriesByNormalizedId.has(reqId));
       if (missing.length > 0) {
         lines.push(`Not found: ${missing.join(", ")}`);
       }

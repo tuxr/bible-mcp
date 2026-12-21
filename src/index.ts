@@ -5,7 +5,7 @@ import {
   type BibleApiEnv,
   type FetchApi,
 } from "./api-client.ts";
-import { createServer } from "./mcp-server.ts";
+import { createServer, SERVER_VERSION } from "./mcp-server.ts";
 
 export interface Env extends BibleApiEnv {
   MCP_RATE_LIMITER?: RateLimit;
@@ -14,6 +14,7 @@ export interface Env extends BibleApiEnv {
 const MCP_RATE_LIMIT_PERIOD_SECONDS = 60;
 const MAX_RATE_LIMIT_UA_LENGTH = 64;
 const HEALTH_CHECK_TIMEOUT_MS = 3_000;
+const HEALTH_CHECK_CACHE_TTL_MS = 10_000;
 const MAX_CACHED_URL_HANDLERS = 8;
 
 // =============================================================================
@@ -36,7 +37,7 @@ const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"
 // =============================================================================
 const SERVER_INFO = {
   name: "Lucet Bible MCP",
-  version: "2.2.0",
+  version: SERVER_VERSION,
   description:
     "Lucet Bible MCP server for verse lookup, chapter reading, full-text search, translation comparison, and Greek/Hebrew lexicon study",
   website: "https://lucetbible.com",
@@ -70,10 +71,15 @@ function getClientIp(request?: Request): string | undefined {
 }
 
 /**
- * Derive a rate-limit bucket key for /mcp requests.
+ * Derive a rate-limit bucket key for edge-throttled routes (/mcp, /health).
  * Uses verified cf-connecting-ip when present; otherwise falls back to
- * `missing-ip:${ua}` (normalized/truncated User-Agent) so missing-IP traffic
- * does not collide in a single global bucket.
+ * `missing-ip:${ua}` (normalized/truncated User-Agent).
+ *
+ * Trade-off: On Cloudflare internet traffic, cf-connecting-ip is always set by
+ * the edge so this fallback only triggers in local dev, internal service calls,
+ * or misconfigured/test environments. Although User-Agent is client-controlled
+ * in those contexts, keying by UA avoids collapsing all missing-IP callers into
+ * a single global bucket (aligned with bible-api and bible-users).
  */
 function getRateLimitKey(request: Request): string {
   const ip = getClientIp(request);
@@ -85,6 +91,41 @@ function getRateLimitKey(request: Request): string {
     .slice(0, MAX_RATE_LIMIT_UA_LENGTH)
     .trim();
   return `missing-ip:${normalizedUa || "unknown"}`;
+}
+
+async function checkEdgeRateLimit(
+  request: Request,
+  env: Env
+): Promise<Response | null> {
+  if (!env.MCP_RATE_LIMITER || request.method === "OPTIONS") {
+    return null;
+  }
+  const key = getRateLimitKey(request);
+  try {
+    const { success } = await env.MCP_RATE_LIMITER.limit({ key });
+    if (!success) {
+      return new Response(
+        JSON.stringify({
+          error: "Rate limit exceeded. Please try again later.",
+          retry_after: MCP_RATE_LIMIT_PERIOD_SECONDS,
+        }),
+        {
+          status: 429,
+          headers: {
+            "Content-Type": "application/json",
+            "Retry-After": String(MCP_RATE_LIMIT_PERIOD_SECONDS),
+            "Cache-Control": "no-store",
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Expose-Headers": "Retry-After",
+          },
+        }
+      );
+    }
+  } catch (err) {
+    // Fail open so a transient rate-limiter error does not block legitimate traffic
+    console.error("MCP rate limiter error:", err);
+  }
+  return null;
 }
 
 function withSecurityHeaders(response: Response): Response {
@@ -99,8 +140,9 @@ function withSecurityHeaders(response: Response): Response {
 
 // =============================================================================
 // Stabilized Stateless MCP Handler cache
-// Preserves isolate LRU cache even when workerd passes fresh `env` wrapper objects,
-// while maintaining complete isolation between distinct mock bindings/URLs in tests.
+// Keys on WeakMap<Fetcher> first so distinct mock/class Fetchers stay isolated,
+// with a native workerd Fetcher singleton fallback if workerd constructs fresh
+// wrapper instances per request, and a bounded URL Map for BIBLE_API_URL mode.
 // =============================================================================
 const mcpHandlerByBinding = new WeakMap<Fetcher, StatelessMcpHandler>();
 const mcpHandlerByUrl = new Map<string, StatelessMcpHandler>();
@@ -108,12 +150,22 @@ let nativeBindingHandler:
   | { handler: StatelessMcpHandler; envRef: BibleApiEnv }
   | undefined;
 
-function isNativeServiceBinding(fetcher: Fetcher): boolean {
+function isNativeWorkerdFetcher(fetcher: Fetcher): boolean {
   const proto = Object.getPrototypeOf(fetcher);
   if (proto === null || proto === Object.prototype) {
     return false;
   }
-  return !Object.prototype.hasOwnProperty.call(fetcher, "fetch");
+  if (Object.prototype.hasOwnProperty.call(fetcher, "fetch")) {
+    return false;
+  }
+  if (fetcher.constructor?.name !== "Fetcher" || typeof fetcher.fetch !== "function") {
+    return false;
+  }
+  try {
+    return /\[native code\]/.test(Function.prototype.toString.call(fetcher.fetch));
+  } catch {
+    return false;
+  }
 }
 
 function buildStatelessHandler(apiEnv: BibleApiEnv): StatelessMcpHandler {
@@ -135,7 +187,16 @@ function buildStatelessHandler(apiEnv: BibleApiEnv): StatelessMcpHandler {
 
 function getMcpHandler(env: Env): StatelessMcpHandler {
   if (env.BIBLE_API) {
-    if (isNativeServiceBinding(env.BIBLE_API)) {
+    // Always check WeakMap keyed by Fetcher identity first.
+    const byIdentity = mcpHandlerByBinding.get(env.BIBLE_API);
+    if (byIdentity) {
+      if (nativeBindingHandler && byIdentity === nativeBindingHandler.handler) {
+        nativeBindingHandler.envRef.BIBLE_API = env.BIBLE_API;
+      }
+      return byIdentity;
+    }
+
+    if (isNativeWorkerdFetcher(env.BIBLE_API)) {
       if (!nativeBindingHandler) {
         const envRef: BibleApiEnv = { BIBLE_API: env.BIBLE_API };
         nativeBindingHandler = {
@@ -145,15 +206,13 @@ function getMcpHandler(env: Env): StatelessMcpHandler {
       } else {
         nativeBindingHandler.envRef.BIBLE_API = env.BIBLE_API;
       }
+      mcpHandlerByBinding.set(env.BIBLE_API, nativeBindingHandler.handler);
       return nativeBindingHandler.handler;
     }
 
-    let cached = mcpHandlerByBinding.get(env.BIBLE_API);
-    if (!cached) {
-      cached = buildStatelessHandler({ BIBLE_API: env.BIBLE_API });
-      mcpHandlerByBinding.set(env.BIBLE_API, cached);
-    }
-    return cached;
+    const created = buildStatelessHandler({ BIBLE_API: env.BIBLE_API });
+    mcpHandlerByBinding.set(env.BIBLE_API, created);
+    return created;
   }
 
   const normalizedUrl = (env.BIBLE_API_URL || DEFAULT_BIBLE_API_URL).replace(/\/+$/, "");
@@ -171,6 +230,105 @@ function getMcpHandler(env: Env): StatelessMcpHandler {
   return cached;
 }
 
+// Short-lived isolate cache for /v1/health probes so burst health checks do not
+// hammer upstream D1 while still detecting outages within 10 seconds.
+interface HealthProbeState {
+  cached?: { ok: boolean; expiresAt: number };
+  inFlight?: Promise<boolean>;
+}
+
+const healthStateByBinding = new WeakMap<Fetcher, HealthProbeState>();
+const healthStateByUrl = new Map<string, HealthProbeState>();
+let nativeHealthState: HealthProbeState | undefined;
+
+function getHealthProbeState(env: Env): HealthProbeState {
+  if (env.BIBLE_API) {
+    const existing = healthStateByBinding.get(env.BIBLE_API);
+    if (existing) return existing;
+
+    if (isNativeWorkerdFetcher(env.BIBLE_API)) {
+      if (!nativeHealthState) {
+        nativeHealthState = {};
+      }
+      healthStateByBinding.set(env.BIBLE_API, nativeHealthState);
+      return nativeHealthState;
+    }
+
+    const created: HealthProbeState = {};
+    healthStateByBinding.set(env.BIBLE_API, created);
+    return created;
+  }
+
+  const normalizedUrl = (env.BIBLE_API_URL || DEFAULT_BIBLE_API_URL).replace(/\/+$/, "");
+  let state = healthStateByUrl.get(normalizedUrl);
+  if (!state) {
+    if (healthStateByUrl.size >= MAX_CACHED_URL_HANDLERS) {
+      const oldestKey = healthStateByUrl.keys().next().value;
+      if (oldestKey !== undefined) {
+        healthStateByUrl.delete(oldestKey);
+      }
+    }
+    state = {};
+    healthStateByUrl.set(normalizedUrl, state);
+  }
+  return state;
+}
+
+async function probeUpstreamHealth(env: Env): Promise<boolean> {
+  const state = getHealthProbeState(env);
+  const nowMs = Date.now();
+  if (state.cached && nowMs < state.cached.expiresAt) {
+    return state.cached.ok;
+  }
+  if (state.inFlight) {
+    return state.inFlight;
+  }
+
+  const probe = (async () => {
+    const signal =
+      typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+        ? AbortSignal.timeout(HEALTH_CHECK_TIMEOUT_MS)
+        : undefined;
+    const init: RequestInit | undefined = signal ? { signal } : undefined;
+
+    let upstreamOk = false;
+    try {
+      let response: Response;
+      if (env.BIBLE_API) {
+        response = init
+          ? await env.BIBLE_API.fetch("https://internal/v1/health", init)
+          : await env.BIBLE_API.fetch("https://internal/v1/health");
+      } else {
+        const baseUrl = (env.BIBLE_API_URL || DEFAULT_BIBLE_API_URL).replace(/\/+$/, "");
+        const healthUrl = `${baseUrl}/v1/health`;
+        response = init ? await fetch(healthUrl, init) : await fetch(healthUrl);
+      }
+      upstreamOk = response.ok;
+      // Drain/cancel body to avoid holding open sockets in workerd
+      if (response.body && typeof response.body.cancel === "function") {
+        await response.body.cancel().catch(() => {});
+      }
+    } catch {
+      upstreamOk = false;
+    }
+
+    state.cached = {
+      ok: upstreamOk,
+      expiresAt: Date.now() + HEALTH_CHECK_CACHE_TTL_MS,
+    };
+    return upstreamOk;
+  })();
+
+  state.inFlight = probe;
+  try {
+    return await probe;
+  } finally {
+    if (state.inFlight === probe) {
+      state.inFlight = undefined;
+    }
+  }
+}
+
 async function handleHealthCheck(request: Request, env: Env): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") {
     return new Response(JSON.stringify({ error: "Method Not Allowed" }), {
@@ -183,33 +341,12 @@ async function handleHealthCheck(request: Request, env: Env): Promise<Response> 
     });
   }
 
-  const signal =
-    typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
-      ? AbortSignal.timeout(HEALTH_CHECK_TIMEOUT_MS)
-      : undefined;
-  const init: RequestInit | undefined = signal ? { signal } : undefined;
-
-  let upstreamOk = false;
-  try {
-    let response: Response;
-    if (env.BIBLE_API) {
-      response = init
-        ? await env.BIBLE_API.fetch("https://internal/v1/health", init)
-        : await env.BIBLE_API.fetch("https://internal/v1/health");
-    } else {
-      const baseUrl = (env.BIBLE_API_URL || DEFAULT_BIBLE_API_URL).replace(/\/+$/, "");
-      const healthUrl = `${baseUrl}/v1/health`;
-      response = init ? await fetch(healthUrl, init) : await fetch(healthUrl);
-    }
-    upstreamOk = response.ok;
-    // Drain/cancel body to avoid holding open sockets in workerd
-    if (response.body && typeof response.body.cancel === "function") {
-      await response.body.cancel().catch(() => {});
-    }
-  } catch {
-    upstreamOk = false;
+  const rateLimited = await checkEdgeRateLimit(request, env);
+  if (rateLimited) {
+    return rateLimited;
   }
 
+  const upstreamOk = await probeUpstreamHealth(env);
   const status = upstreamOk ? 200 : 503;
   const body =
     request.method === "HEAD"
@@ -263,32 +400,9 @@ async function handleRequest(
 
   // Stateless MCP protocol handler (SDK v2 factory invokes createServer per request)
   if (path === "/mcp" || path.startsWith("/mcp/")) {
-    if (env.MCP_RATE_LIMITER && request.method !== "OPTIONS") {
-      const key = getRateLimitKey(request);
-      try {
-        const { success } = await env.MCP_RATE_LIMITER.limit({ key });
-        if (!success) {
-          return new Response(
-            JSON.stringify({
-              error: "Rate limit exceeded. Please try again later.",
-              retry_after: MCP_RATE_LIMIT_PERIOD_SECONDS,
-            }),
-            {
-              status: 429,
-              headers: {
-                "Content-Type": "application/json",
-                "Retry-After": String(MCP_RATE_LIMIT_PERIOD_SECONDS),
-                "Cache-Control": "no-store",
-                "Access-Control-Allow-Origin": "*",
-                "Access-Control-Expose-Headers": "Retry-After",
-              },
-            }
-          );
-        }
-      } catch (err) {
-        // Fail open so a transient rate-limiter error does not block legitimate traffic
-        console.error("MCP rate limiter error:", err);
-      }
+    const rateLimited = await checkEdgeRateLimit(request, env);
+    if (rateLimited) {
+      return rateLimited;
     }
 
     return getMcpHandler(env)(request, env, ctx);

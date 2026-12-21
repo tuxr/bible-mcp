@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import * as entrypoint from "./index.ts";
 import worker, { type Env } from "./index.ts";
+import { SERVER_VERSION } from "./mcp-server.ts";
 import { MOCK_WEB_VERSE_RESPONSE } from "./test-helpers.ts";
 
 const mockCtx = {
@@ -89,7 +90,7 @@ describe("Worker entrypoint routes and security headers", () => {
     }
   });
 
-  it("serves GET and HEAD /health returning 200 ok when upstream /v1/health succeeds", async () => {
+  it("serves GET and HEAD /health returning 200 ok and caches the upstream probe briefly per isolate", async () => {
     const requestedUrls: string[] = [];
     const env: Env = {
       BIBLE_API: {
@@ -112,7 +113,7 @@ describe("Worker entrypoint routes and security headers", () => {
     assert.equal(getRes.headers.get("Content-Type"), "application/json");
     assert.equal(getRes.headers.get("Cache-Control"), "no-store");
     assert.equal(getRes.headers.get("X-Content-Type-Options"), "nosniff");
-    assert.deepEqual(await getRes.json(), { status: "ok", version: "2.2.0" });
+    assert.deepEqual(await getRes.json(), { status: "ok", version: SERVER_VERSION });
 
     const headRes = await worker.fetch(
       new Request("https://mcp.lucetbible.com/health", { method: "HEAD" }),
@@ -122,10 +123,40 @@ describe("Worker entrypoint routes and security headers", () => {
     assert.equal(headRes.status, 200);
     assert.equal(headRes.headers.get("Cache-Control"), "no-store");
     assert.equal(await headRes.text(), "");
-    assert.deepEqual(requestedUrls, [
-      "https://internal/v1/health",
-      "https://internal/v1/health",
-    ]);
+    // Second probe within TTL reuses cached isolate probe state instead of hammering upstream/D1
+    assert.deepEqual(requestedUrls, ["https://internal/v1/health"]);
+  });
+
+  it("rate-limits /health via MCP_RATE_LIMITER before probing upstream", async () => {
+    let upstreamProbes = 0;
+    const seenKeys: string[] = [];
+    const env: Env = {
+      MCP_RATE_LIMITER: {
+        limit: async ({ key }) => {
+          seenKeys.push(key);
+          return { success: false };
+        },
+      },
+      BIBLE_API: {
+        fetch: async () => {
+          upstreamProbes++;
+          return new Response(JSON.stringify({ status: "ok" }), { status: 200 });
+        },
+      } as unknown as Fetcher,
+    };
+
+    const res = await worker.fetch(
+      new Request("https://mcp.lucetbible.com/health", {
+        headers: { "cf-connecting-ip": "198.51.100.42" },
+      }),
+      env,
+      mockCtx
+    );
+    assert.equal(res.status, 429);
+    assert.equal(res.headers.get("Cache-Control"), "no-store");
+    assert.equal(res.headers.get("X-Content-Type-Options"), "nosniff");
+    assert.deepEqual(seenKeys, ["198.51.100.42"]);
+    assert.equal(upstreamProbes, 0);
   });
 
   it("returns 503 degraded on /health when upstream fails or returns non-2xx, and 405 for POST", async () => {
@@ -142,7 +173,7 @@ describe("Worker entrypoint routes and security headers", () => {
     assert.equal(degradedRes.status, 503);
     assert.equal(degradedRes.headers.get("Cache-Control"), "no-store");
     assert.equal(degradedRes.headers.get("X-Content-Type-Options"), "nosniff");
-    assert.deepEqual(await degradedRes.json(), { status: "degraded", version: "2.2.0" });
+    assert.deepEqual(await degradedRes.json(), { status: "degraded", version: SERVER_VERSION });
 
     const throwingEnv: Env = {
       BIBLE_API: {
@@ -158,7 +189,7 @@ describe("Worker entrypoint routes and security headers", () => {
     );
     assert.equal(errorRes.status, 503);
     assert.equal(errorRes.headers.get("Cache-Control"), "no-store");
-    assert.deepEqual(await errorRes.json(), { status: "degraded", version: "2.2.0" });
+    assert.deepEqual(await errorRes.json(), { status: "degraded", version: SERVER_VERSION });
 
     const methodNotAllowed = await worker.fetch(
       new Request("https://mcp.lucetbible.com/health", { method: "POST" }),
@@ -507,5 +538,53 @@ describe("Worker isolate handler cache stabilization", () => {
     await worker.fetch(createMcpToolCallRequest("get_verse", { reference: "John 3:16" }), envB, mockCtx);
     assert.equal(callsA, 1);
     assert.equal(callsB, 1);
+  });
+
+  it("isolates handlers and caches across distinct class MockFetcher instances", async () => {
+    class MockFetcher {
+      calls = 0;
+      private readonly text: string;
+
+      constructor(text: string) {
+        this.text = text;
+      }
+
+      async fetch(): Promise<Response> {
+        this.calls++;
+        return new Response(
+          JSON.stringify({ ...MOCK_WEB_VERSE_RESPONSE, text: this.text }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }
+        );
+      }
+    }
+
+    const fetcherA = new MockFetcher("Response from MockFetcher A");
+    const fetcherB = new MockFetcher("Response from MockFetcher B");
+
+    const resA1 = await worker.fetch(
+      createMcpToolCallRequest("get_verse", { reference: "John 3:16" }),
+      { BIBLE_API: fetcherA as unknown as Fetcher },
+      mockCtx
+    );
+    const resB1 = await worker.fetch(
+      createMcpToolCallRequest("get_verse", { reference: "John 3:16" }),
+      { BIBLE_API: fetcherB as unknown as Fetcher },
+      mockCtx
+    );
+    // Second call with distinct env wrapper around fetcherA still hits fetcherA's own cache
+    const resA2 = await worker.fetch(
+      createMcpToolCallRequest("get_verse", { reference: "John 3:16" }),
+      { BIBLE_API: fetcherA as unknown as Fetcher },
+      mockCtx
+    );
+
+    assert.match(await resA1.text(), /Response from MockFetcher A/);
+    assert.match(await resB1.text(), /Response from MockFetcher B/);
+    assert.match(await resA2.text(), /Response from MockFetcher A/);
+    assert.equal(fetcherA.calls, 1);
+    assert.equal(fetcherB.calls, 1);
   });
 });
