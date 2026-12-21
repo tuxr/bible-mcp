@@ -4,6 +4,6 @@
     "types": ["@cloudflare/workers-types", "node"],
     "allowImportingTsExtensions": true
   },
-  "include": ["src/**/*.test.ts", "src/test-helpers.ts", "src/index.ts", "src/mcp-server.ts", "src/bible-reader-html.ts", "src/translation-utils.ts", "src/api-client.ts"],
+  "include": ["src/**/*.test.ts", "src/test-helpers.ts", "src/index.ts", "src/mcp-server.ts", "src/bible-reader-html.ts", "src/translation-utils.ts", "src/api-client.ts", "src/scripture-contracts.ts", "src/ext-apps-bundle.ts"],
   "exclude": ["node_modules"]
 }

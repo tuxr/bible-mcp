@@ -4,6 +4,7 @@
   "description": "Lucet Bible MCP server with search, translation comparison, and word-study lexicon lookup, powered by Bible API on Cloudflare Workers + D1",
   "type": "module",
   "scripts": {
+    "bundle:reader-sdk": "node scripts/bundle-ext-apps.mjs",
     "dev": "wrangler dev",
     "dev:local": "wrangler dev --env dev",
     "deploy": "wrangler deploy",

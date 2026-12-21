@@ -1,3 +1,12 @@
+import {
+  CROSS_REF_MAX_LIMIT,
+  CROSS_REF_MAX_OFFSET,
+  normalizeLexiconId as normalizeContractLexiconId,
+  type ConcordanceSource,
+  type LexiconEntry,
+  type RefVersification,
+} from "./scripture-contracts.ts";
+
 export interface ApiError {
   error: string;
   rateLimited?: boolean;
@@ -6,8 +15,15 @@ export interface ApiError {
   retryAfterSeconds?: number;
 }
 
-export type LexiconSource = "wlc" | "sblgnt" | "tcgnt";
-export type RefVersification = "english" | "wlc";
+const errorHttpStatuses = new WeakMap<ApiError, number>();
+
+/** Return the upstream HTTP status recorded for an ApiError returned by fetchApi, if any. */
+export function getApiErrorHttpStatus(error: ApiError): number | undefined {
+  return errorHttpStatuses.get(error);
+}
+
+export type LexiconSource = ConcordanceSource;
+export type { LexiconEntry, RefVersification };
 
 export const SINGLE_TESTAMENT_TRANSLATIONS = new Set<string>([
   "wlc",
@@ -15,8 +31,8 @@ export const SINGLE_TESTAMENT_TRANSLATIONS = new Set<string>([
   "tcgnt",
 ]);
 export const CROSS_REFERENCES_FALLBACK_TRANSLATION = "bsb";
-export const CROSS_REFERENCES_MAX_LIMIT = 25;
-export const CROSS_REFERENCES_MAX_OFFSET = 100;
+export const CROSS_REFERENCES_MAX_LIMIT = CROSS_REF_MAX_LIMIT;
+export const CROSS_REFERENCES_MAX_OFFSET = CROSS_REF_MAX_OFFSET;
 
 export interface CrossReferenceItem {
   book?: string;
@@ -57,18 +73,6 @@ export interface CrossReferencesOptions {
   limit?: number;
   offset?: number;
   refVersification?: RefVersification;
-}
-
-export interface LexiconEntry {
-  strong: string;
-  lemma: string;
-  language: string;
-  transliteration?: string;
-  pronunciation?: string;
-  partOfSpeech?: string;
-  gloss?: string;
-  definition?: string;
-  occurrences?: number;
 }
 
 export interface LexiconBookCount {
@@ -402,6 +406,7 @@ export function canonicalizeCacheKey(path: string): string {
   const rawParams = new URLSearchParams(rawSearch);
   const entries: Array<[string, string]> = [];
   let hasTranslationParam = false;
+  let hasTranslationsParam = false;
 
   for (const [rawKey, rawVal] of rawParams.entries()) {
     const key = rawKey.trim();
@@ -426,6 +431,26 @@ export function canonicalizeCacheKey(path: string): string {
       }
       if (key === "ref_versification" && val === "english") continue;
       entries.push([key, val]);
+    } else if (key === "translations") {
+      hasTranslationsParam = true;
+      const parts = rawVal.split(",").map((part) => part.trim().toLowerCase());
+      const allValid =
+        parts.length > 0 && parts.every((id) => /^[a-z0-9][a-z0-9_-]*$/.test(id));
+      if (allValid) {
+        // Preserve caller order while canonicalizing case/whitespace and deduplicating valid IDs
+        const unique: string[] = [];
+        const seen = new Set<string>();
+        for (const id of parts) {
+          if (!seen.has(id)) {
+            seen.add(id);
+            unique.push(id);
+          }
+        }
+        entries.push([key, unique.join(",")]);
+      } else {
+        // Preserve malformed or empty items distinctly so invalid inputs never collide with valid keys
+        entries.push([key, parts.join(",")]);
+      }
     } else if (key === "testament") {
       const val = rawVal.replace(/\s+/g, "").toUpperCase();
       // Preserve ALL and empty values distinctly — upstream rejects /books?testament=ALL with 400.
@@ -464,13 +489,16 @@ export function canonicalizeCacheKey(path: string): string {
     }
   }
 
-  // Explicitly normalize the default translation ("web") only when translation is omitted.
+  // Explicitly normalize the default translation ("web") only when translation (and batch translations) is omitted.
+  const isBatchComparisonPath =
+    hasTranslationsParam &&
+    (pathname.startsWith("/verses/") || pathname.startsWith("/chapters/"));
   const usesDefaultWebTranslation =
     pathname.startsWith("/verses/") ||
     pathname.startsWith("/chapters/") ||
     pathname.startsWith("/cross-references/") ||
     pathname === "/search";
-  if (usesDefaultWebTranslation && !hasTranslationParam) {
+  if (usesDefaultWebTranslation && !hasTranslationParam && !isBatchComparisonPath) {
     entries.push(["translation", "web"]);
   }
 
@@ -956,8 +984,10 @@ async function fetchOnce<T>(
       };
     }
     if (response.status === 429) {
+      const rlError = rateLimitErrorFromResponse(response, null, text);
+      errorHttpStatuses.set(rlError, response.status);
       return {
-        data: rateLimitErrorFromResponse(response, null, text),
+        data: rlError,
         httpStatus: response.status,
       };
     }
@@ -967,13 +997,16 @@ async function fetchOnce<T>(
 
   if (!response.ok) {
     if (response.status === 429) {
+      const rlError = rateLimitErrorFromResponse(response, body, text);
+      errorHttpStatuses.set(rlError, response.status);
       return {
-        data: rateLimitErrorFromResponse(response, body, text),
+        data: rlError,
         httpStatus: response.status,
       };
     }
     const error = apiErrorFromBody(body, friendlyHttpStatusMessage(response.status));
     if (response.status === 408 || response.status >= 500) error.retryable = true;
+    errorHttpStatuses.set(error, response.status);
     return { data: error, httpStatus: response.status };
   }
 
@@ -1371,18 +1404,11 @@ export function createFetchApi(
 
 /**
  * Normalize a Strong's lexicon ID (e.g., "g0025" → "G25", "h1254a" → "H1254A").
- * Hebrew disambiguation suffixes follow STEPBible / bible-api ([A-F]).
+ * Delegates to the canonical implementation in scripture-contracts.ts.
  * Returns undefined for invalid IDs.
  */
 export function normalizeLexiconId(raw: string): string | undefined {
-  const match = raw.trim().match(/^(?:([G])0*(\d{1,5})|([H])0*(\d{1,5})([A-F])?)$/i);
-  if (!match) return undefined;
-  const [prefix, digits, suffix = ""] = match[1]
-    ? [match[1], match[2]!, ""]
-    : [match[3]!, match[4]!, match[5] ?? ""];
-  const numeric = Number.parseInt(digits, 10);
-  if (!Number.isInteger(numeric) || numeric <= 0) return undefined;
-  return `${prefix.toUpperCase()}${numeric}${suffix.toUpperCase()}`;
+  return normalizeContractLexiconId(raw) ?? undefined;
 }
 
 export function buildLexiconOccurrencesPath(

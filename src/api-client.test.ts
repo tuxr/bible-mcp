@@ -25,6 +25,7 @@ import {
   GENERIC_TIMEOUT,
   GENERIC_UNREACHABLE,
   GENERIC_UNAVAILABLE,
+  getApiErrorHttpStatus,
   getCrossReferences,
   getLexiconOccurrences,
   isApiError,
@@ -1863,6 +1864,33 @@ describe("Phase 1 M1: Cache-Control respect, bounded TTLs, byte-size eviction, a
       canonicalizeCacheKey("/cross-references/John%203%3A16?translation=web")
     );
 
+    // Batch comparison (?translations=...) canonicalizes case/whitespace, preserves order,
+    // does not inject a default translation=web param, and keeps invalid params distinct
+    assert.equal(
+      canonicalizeCacheKey("/verses/John%203:16?translations=WEB, BSB"),
+      "/verses/John%203%3A16?translations=web%2Cbsb"
+    );
+    assert.equal(
+      canonicalizeCacheKey("/verses/John%203%3A16?translations=BSB,web,bsb"),
+      canonicalizeCacheKey("/verses/John%203:16?translations=bsb,web")
+    );
+    assert.notEqual(
+      canonicalizeCacheKey("/verses/John%203:16?translations=web,bsb"),
+      canonicalizeCacheKey("/verses/John%203:16?translations=bsb,web")
+    );
+    assert.notEqual(
+      canonicalizeCacheKey("/verses/John%203:16?translations=web,,bsb"),
+      canonicalizeCacheKey("/verses/John%203:16?translations=web,bsb")
+    );
+    assert.notEqual(
+      canonicalizeCacheKey("/verses/John%203:16?translations="),
+      canonicalizeCacheKey("/verses/John%203:16")
+    );
+    assert.doesNotMatch(
+      canonicalizeCacheKey("/verses/John%203:16?translations=bsb,web"),
+      /translation=web/
+    );
+
     // Invalid params rejected by upstream must NOT collide with valid omitted-param keys
     assert.notEqual(
       canonicalizeCacheKey("/verses/John%203:16?translation="),
@@ -1924,6 +1952,10 @@ describe("Phase 1 M1: Cache-Control respect, bounded TTLs, byte-size eviction, a
       fetchApi("/verses/Genesis%201:1"),
     ]);
     assert.deepEqual(badTranslation, { error: "Invalid parameter" });
+    assert.equal(
+      isApiError(badTranslation) ? getApiErrorHttpStatus(badTranslation) : undefined,
+      400
+    );
     assert.deepEqual(goodVerse, { reference: "John 3:16" });
 
     const [badBooks, goodBooks] = await Promise.all([

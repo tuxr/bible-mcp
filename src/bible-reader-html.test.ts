@@ -1,10 +1,16 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { webcrypto } from "node:crypto";
+import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { BIBLE_READER_HTML } from "./bible-reader-html.ts";
+import { EXT_APPS_APP_IIFE, EXT_APPS_BUNDLE_VERSION } from "./ext-apps-bundle.ts";
 import {
   BIBLE_READER_INLINE_UTILS,
+  extractStructuredBooks,
+  extractStructuredTranslations,
   hasReaderVerses,
+  parseTranslationsList,
 } from "./translation-utils.ts";
 
 function loadInlineHasReaderVerses() {
@@ -266,6 +272,180 @@ describe("Bible reader XSS and selector hardening", () => {
 
   it("sanitizes book chapter counts to bounded integers before interpolating into HTML", () => {
     assert.match(BIBLE_READER_HTML, /const chapterCount = Math\.max\(0, Math\.min\(200, Number\.parseInt\(String\(book\.chapters\), 10\) \|\| 0\)\)/);
+  });
+});
+
+describe("self-contained bundled ext-apps and structuredContent loaders (M3)", () => {
+  it("contains zero unpkg.com CDN references and bundles the installed @modelcontextprotocol/ext-apps version", () => {
+    assert.doesNotMatch(BIBLE_READER_HTML, /unpkg\.com/i);
+    assert.doesNotMatch(EXT_APPS_APP_IIFE, /<\/script/i);
+    assert.doesNotMatch(EXT_APPS_APP_IIFE, /<!--/);
+
+    const extAppsPkg = JSON.parse(
+      readFileSync(
+        new URL("../node_modules/@modelcontextprotocol/ext-apps/package.json", import.meta.url),
+        "utf8"
+      )
+    ) as { version: string };
+    assert.equal(EXT_APPS_BUNDLE_VERSION, extAppsPkg.version);
+    assert.ok(BIBLE_READER_HTML.includes(EXT_APPS_APP_IIFE));
+    assert.match(BIBLE_READER_HTML, /const \{ App \} = __McpExtApps;/);
+  });
+
+  it("executes the bundled ext-apps IIFE in strict mode and constructs App", () => {
+    const ctx: Record<string, unknown> = {
+      console,
+      setTimeout,
+      clearTimeout,
+      URL,
+      TextEncoder,
+      TextDecoder,
+      crypto: webcrypto,
+      window: {},
+      document: {},
+      navigator: {},
+    };
+    ctx.globalThis = ctx;
+    ctx.self = ctx;
+    const app = vm.runInNewContext(
+      `"use strict";\n${EXT_APPS_APP_IIFE}\nconst { App } = __McpExtApps;\nnew App({ name: "Bible Reader", version: "2.2.0" });`,
+      ctx
+    ) as { connect?: unknown; callServerTool?: unknown; getHostContext?: unknown };
+    assert.equal(typeof app.connect, "function");
+    assert.equal(typeof app.callServerTool, "function");
+    assert.equal(typeof app.getHostContext, "function");
+  });
+
+  it("loadTranslations prefers result.structuredContent.translations and falls back to legacy text parsing", async () => {
+    const fnSource = BIBLE_READER_HTML.match(/    async function loadTranslations\(\) \{[\s\S]*?\n    \}/)?.[0];
+    assert.ok(fnSource, "expected loadTranslations in BIBLE_READER_HTML");
+
+    async function runLoadTranslations(toolResult: unknown) {
+      let toggleReplaced = false;
+      const ctx: Record<string, unknown> = {
+        translationsCache: null,
+        translationsLoading: false,
+        translationsError: null,
+        withRetry: (fn: () => Promise<unknown>) => fn(),
+        app: { callServerTool: async () => toolResult },
+        extractStructuredTranslations,
+        parseTranslationsList,
+        buildTranslationToggle: () => ({}),
+        contentEl: {
+          querySelector: () => ({
+            replaceWith: () => {
+              toggleReplaced = true;
+            },
+          }),
+        },
+      };
+      await vm.runInNewContext(`${fnSource}\nloadTranslations();`, ctx);
+      return {
+        translationsCache: ctx.translationsCache as Array<{ id: string; name: string; shortName: string }> | null,
+        translationsError: ctx.translationsError as string | null,
+        toggleReplaced,
+      };
+    }
+
+    // 1. Typed structuredContent wins even when content text is empty / unformatted
+    const structuredRes = await runLoadTranslations({
+      content: [{ type: "text", text: "unformatted fallback" }],
+      structuredContent: {
+        translations: [
+          { id: "bsb", name: "Berean Standard Bible", shortName: "BSB", language: "en", direction: "ltr", script: "Latn" },
+          { id: "wlc", name: "Westminster Leningrad Codex", shortName: "WLC", language: "he", direction: "rtl", script: "Hebr" },
+        ],
+      },
+    });
+    assert.equal(structuredRes.translationsError, null);
+    assert.equal(structuredRes.toggleReplaced, true);
+    assert.deepEqual(
+      structuredRes.translationsCache?.map((t) => t.id),
+      ["bsb", "wlc"]
+    );
+
+    // 2. Falls back to legacy bullet text parser when host strips structuredContent
+    const fallbackRes = await runLoadTranslations({
+      content: [{ type: "text", text: "• WEB - World English Bible\n• KJV - King James Version" }],
+    });
+    assert.equal(fallbackRes.translationsError, null);
+    assert.deepEqual(
+      fallbackRes.translationsCache?.map((t) => t.id),
+      ["web", "kjv"]
+    );
+  });
+
+  it("loadBookList prefers result.structuredContent.books and falls back to legacy text parsing", async () => {
+    const loadSource = BIBLE_READER_HTML.match(/    async function loadBookList\(\) \{[\s\S]*?\n    \}/)?.[0];
+    const parseSource = BIBLE_READER_HTML.match(/    function parseBookList\(text\) \{[\s\S]*?\n    \}/)?.[0];
+    assert.ok(loadSource && parseSource, "expected loadBookList and parseBookList in BIBLE_READER_HTML");
+
+    async function runLoadBookList(toolResult: unknown) {
+      let rendered = false;
+      const ctx: Record<string, unknown> = {
+        bookListCache: null,
+        bookListEl: { innerHTML: "", replaceChildren() {} },
+        menuBackdrop: { open: true },
+        bookSearchEl: { value: "" },
+        document: {
+          createElement: () => ({
+            className: "",
+            textContent: "",
+            addEventListener() {},
+            appendChild() {},
+          }),
+        },
+        withRetry: (fn: () => Promise<unknown>) => fn(),
+        app: { callServerTool: async () => toolResult },
+        extractStructuredBooks,
+        renderBookList: () => {
+          rendered = true;
+        },
+      };
+      await vm.runInNewContext(`${parseSource}\n${loadSource}\nloadBookList();`, ctx);
+      return {
+        bookListCache: ctx.bookListCache as {
+          OT: Array<{ id: string; name: string; chapters: number }>;
+          NT: Array<{ id: string; name: string; chapters: number }>;
+          AP: Array<{ id: string; name: string; chapters: number }>;
+        } | null,
+        rendered,
+      };
+    }
+
+    // 1. Typed structuredContent wins even when content text has no emoji headers
+    const structuredRes = await runLoadBookList({
+      content: [{ type: "text", text: "plain text without headers" }],
+      structuredContent: {
+        books: [
+          { id: "GEN", name: "Genesis", testament: "OT", chapters: 50 },
+          { id: "JHN", name: "John", testament: "NT", chapters: 21 },
+          { id: "PS2", name: "Psalm 151", testament: "AP", chapters: 1 },
+        ],
+      },
+    });
+    assert.equal(structuredRes.rendered, true);
+    assert.deepEqual(structuredRes.bookListCache, {
+      OT: [{ id: "GEN", name: "Genesis", chapters: 50 }],
+      NT: [{ id: "JHN", name: "John", chapters: 21 }],
+      AP: [{ id: "PS2", name: "Psalm 151", chapters: 1 }],
+    });
+
+    // 2. Falls back to legacy text parser when host strips structuredContent
+    const fallbackRes = await runLoadBookList({
+      content: [
+        {
+          type: "text",
+          text: "📜 OLD TESTAMENT\nGEN  Genesis (50 ch)\n✝️ NEW TESTAMENT\nJHN  John (21 ch)",
+        },
+      ],
+    });
+    assert.equal(fallbackRes.rendered, true);
+    assert.deepEqual(JSON.parse(JSON.stringify(fallbackRes.bookListCache)), {
+      OT: [{ id: "GEN", name: "Genesis", chapters: 50 }],
+      NT: [{ id: "JHN", name: "John", chapters: 21 }],
+      AP: [],
+    });
   });
 });
 

@@ -10,20 +10,38 @@ import {
   RESOURCE_MIME_TYPE,
 } from "@modelcontextprotocol/ext-apps/server";
 import {
-  CROSS_REFERENCES_MAX_LIMIT,
-  CROSS_REFERENCES_MAX_OFFSET,
   formatToolError,
+  getApiErrorHttpStatus,
   getCrossReferences,
   getLexiconOccurrences,
   isApiError as isError,
-  normalizeLexiconId,
   type CrossReferencesResponse,
   type FetchApi,
-  type LexiconEntry,
   type LexiconOccurrencesResponse,
 } from "./api-client.ts";
 import { BIBLE_READER_HTML } from "./bible-reader-html.ts";
-import { readerStructuredContent } from "./translation-utils.ts";
+import {
+  COMPARE_MAX_TRANSLATIONS,
+  COMPARE_MIN_TRANSLATIONS,
+  CONCORDANCE_MAX_LIMIT,
+  CONCORDANCE_MAX_OFFSET,
+  CONCORDANCE_MAX_WINDOW,
+  CROSS_REF_MAX_LIMIT,
+  CROSS_REF_MAX_OFFSET,
+  SINGLE_CHAPTER_BOOK_IDS,
+  normalizeLexiconId,
+  type CompareVersesApiResponse,
+  type LexiconEntry,
+  type TextDirection,
+  type TranslationApiResponse,
+  type VerseSegment,
+  type VerseWord,
+} from "./scripture-contracts.ts";
+import {
+  readerStructuredContent,
+  resolveTranslationDirection,
+  resolveTranslationScript,
+} from "./translation-utils.ts";
 
 // =============================================================================
 // Types
@@ -33,23 +51,8 @@ interface Translation {
   id: string;
   name: string;
   language?: string;
-}
-
-interface VerseWordPart {
-  surface: string;
-  lemma?: string;
-  strong?: string;
-  morph?: string;
-  gloss?: string;
-}
-
-interface VerseWord {
-  surface: string;
-  lemma?: string;
-  strong?: string;
-  morph?: string;
-  gloss?: string;
-  parts?: VerseWordPart[];
+  direction?: TextDirection;
+  script?: string;
 }
 
 interface AttributionEntry {
@@ -74,7 +77,7 @@ interface Verse {
   chapter: number;
   verse: number;
   text: string;
-  segments?: Array<{ text: string; speaker: "jesus" | "narrator" }>;
+  segments?: VerseSegment[];
   words?: VerseWord[];
   reference?: string;
 }
@@ -99,15 +102,14 @@ interface Book {
   name: string;
   testament: string;
   chapters: number;
-  aliases: string[];
+  aliases?: string[];
 }
 
-interface TranslationInfo {
+interface TranslationInfo
+  extends Partial<Omit<TranslationApiResponse, "id" | "name" | "language">> {
   id: string;
   name: string;
   language: string;
-  license: string;
-  description: string;
 }
 
 interface ChapterResponse {
@@ -162,7 +164,6 @@ const READ_ONLY_NON_IDEMPOTENT_ANNOTATIONS: ToolAnnotations = {
 
 const BIBLE_READER_CSP = {
   resourceDomains: [
-    "https://unpkg.com",
     "https://fonts.googleapis.com",
     "https://fonts.gstatic.com",
   ],
@@ -227,14 +228,14 @@ const GET_CROSS_REFERENCES_SCHEMA = {
     .number()
     .int()
     .min(1)
-    .max(CROSS_REFERENCES_MAX_LIMIT)
+    .max(CROSS_REF_MAX_LIMIT)
     .optional()
     .describe("Max related passages to return per page (1-25, default: 10)"),
   offset: z
     .number()
     .int()
     .min(0)
-    .max(CROSS_REFERENCES_MAX_OFFSET)
+    .max(CROSS_REF_MAX_OFFSET)
     .optional()
     .describe("Number of ranked cross-references to skip for pagination (0-100, default: 0)"),
   ref_versification: refVersificationSchema,
@@ -277,8 +278,8 @@ const COMPARE_TRANSLATIONS_SCHEMA = {
         z.string().min(1)
       )
     )
-    .min(2)
-    .max(6)
+    .min(COMPARE_MIN_TRANSLATIONS)
+    .max(COMPARE_MAX_TRANSLATIONS)
     .optional()
     .describe(
       "List of 2 to 6 translation IDs to compare side by side (default: ['bsb', 'web', 'kjv']). " +
@@ -336,9 +337,9 @@ const LOOKUP_LEXICON_SCHEMA = {
 
 const OCCURRENCES_DEFAULT_TRANSLATION = "bsb";
 const OCCURRENCES_DEFAULT_LIMIT = 20;
-const OCCURRENCES_MAX_LIMIT = 50;
-const OCCURRENCES_MAX_OFFSET = 975;
-const OCCURRENCES_RESULT_WINDOW = 1000;
+const OCCURRENCES_MAX_LIMIT = CONCORDANCE_MAX_LIMIT;
+const OCCURRENCES_MAX_OFFSET = CONCORDANCE_MAX_OFFSET;
+const OCCURRENCES_RESULT_WINDOW = CONCORDANCE_MAX_WINDOW;
 const OCCURRENCES_TOP_BOOKS_LIMIT = 8;
 
 const occurrencesTranslationSchema = z
@@ -452,18 +453,27 @@ const DEFAULT_COMPARE_TRANSLATIONS = ["bsb", "web", "kjv"] as const;
 // =============================================================================
 
 const SINGLE_CHAPTER_BOOK_KEYS = new Set([
-  "obadiah", "obad", "ob", "oba",
-  "philemon", "phlm", "phm", "philem", "pm",
-  "2john", "2jn", "2jo", "2jhn", "iijohn", "iijn",
-  "3john", "3jn", "3jo", "3jhn", "iiijohn", "iiijn",
-  "jude", "jud", "jd",
-  "prayerofmanasseh", "manasseh", "prman", "man",
-  "letterofjeremiah", "epjer", "lje",
-  "prayerofazariah", "s3y",
-  "susanna", "sus",
-  "belandthedragon", "bel",
-  "ps2", "psalm151", "psalms151", "ps151", "addps",
+  ...Array.from(SINGLE_CHAPTER_BOOK_IDS, (id) => id.toLowerCase()),
+  "obadiah", "obad", "ob",
+  "philemon", "phlm", "philem", "pm",
+  "2john", "2jo", "2jhn", "iijohn", "iijn",
+  "3john", "3jo", "3jhn", "iiijohn", "iiijn",
+  "jude", "jd",
+  "prayerofmanasseh", "manasseh", "prman",
+  "letterofjeremiah", "epjer",
+  "prayerofazariah",
+  "susanna",
+  "belandthedragon",
+  "psalm151", "psalms151", "ps151", "addps",
 ]);
+
+function isCompareVersesResponse(data: unknown): data is CompareVersesApiResponse {
+  return (
+    typeof data === "object" &&
+    data !== null &&
+    Array.isArray((data as { translations?: unknown }).translations)
+  );
+}
 
 /**
  * Detect whether a reference is a single chapter reference (e.g., "Genesis 1",
@@ -701,15 +711,15 @@ function formatCrossReferences(
     }
     if (data.has_more) {
       const nextOffset = effectiveOffset + data.references.length;
-      if (nextOffset <= CROSS_REFERENCES_MAX_OFFSET) {
+      if (nextOffset <= CROSS_REF_MAX_OFFSET) {
         lines.push(
           "",
-          `More related passages available (use \`offset: ${nextOffset}\` for more; maximum ${CROSS_REFERENCES_MAX_LIMIT} per request, offset up to ${CROSS_REFERENCES_MAX_OFFSET}).`
+          `More related passages available (use \`offset: ${nextOffset}\` for more; maximum ${CROSS_REF_MAX_LIMIT} per request, offset up to ${CROSS_REF_MAX_OFFSET}).`
         );
       } else {
         lines.push(
           "",
-          `More related passages exist beyond the pagination cap (maximum offset is ${CROSS_REFERENCES_MAX_OFFSET}).`
+          `More related passages exist beyond the pagination cap (maximum offset is ${CROSS_REF_MAX_OFFSET}).`
         );
       }
     }
@@ -792,7 +802,17 @@ Supports comma-separated references with context inheritance:
         data.text,
       ].join("\n");
 
-      return { content: [{ type: "text", text: output }] };
+      return {
+        content: [{ type: "text", text: output }],
+        structuredContent: readerStructuredContent(
+          {
+            reference: data.reference,
+            verses: data.verses,
+            text: data.text,
+          },
+          data.translation
+        ),
+      };
     }
   );
 
@@ -869,7 +889,21 @@ Examples: ("Genesis", 1), ("PSA", 23), ("JHN", 3, translation="sblgnt", include_
         `Navigation: ${navParts.join(" | ") || "End of " + (TESTAMENT_LABELS[data.book.testament] ?? data.book.testament)}`
       );
 
-      return { content: [{ type: "text", text: lines.join("\n") }] };
+      return {
+        content: [{ type: "text", text: lines.join("\n") }],
+        structuredContent: readerStructuredContent(
+          {
+            book: data.book,
+            chapter: data.chapter,
+            verses: data.verses,
+            verse_count: data.verse_count,
+            navigation: data.navigation,
+            ...(include_words && data.lexicon ? { lexicon: data.lexicon } : {}),
+            ...(include_words && data.attribution ? { attribution: data.attribution } : {}),
+          },
+          data.translation
+        ),
+      };
     }
   );
 
@@ -890,13 +924,49 @@ Examples: ("John 3:16", ["bsb", "web", "kjv", "sblgnt"]), ("Genesis 1:1", ["bsb"
       const requested = Array.from(
         new Set(translations && translations.length > 0 ? translations : DEFAULT_COMPARE_TRANSLATIONS)
       );
-      if (requested.length < 2) {
+      if (requested.length < COMPARE_MIN_TRANSLATIONS) {
         return formatToolError({
-          error: "Provide at least 2 distinct translations to compare.",
+          error: `Provide at least ${COMPARE_MIN_TRANSLATIONS} distinct translations to compare.`,
         });
       }
 
       const encodedRef = encodeURIComponent(reference);
+      const batchPath = `/verses/${encodedRef}?translations=${requested.map(encodeURIComponent).join(",")}`;
+      const batchData = await fetchApi<CompareVersesApiResponse | VerseResponse>(batchPath);
+
+      if (!isError(batchData) && isCompareVersesResponse(batchData)) {
+        const availableEntries = batchData.translations.filter((t) => t.available);
+        if (availableEntries.length === 0) {
+          const firstErr = batchData.translations.find((t) => t.error)?.error;
+          return formatToolError(
+            { error: firstErr ?? `Could not find passage: ${reference}` },
+            { reference }
+          );
+        }
+
+        const lines = [`📖 ${batchData.reference} — Translation Comparison`, ""];
+        for (const entry of batchData.translations) {
+          if (!entry.available) {
+            const reason = entry.error || "Not available for this passage";
+            lines.push(`• ${entry.id.toUpperCase()}: Unavailable (${reason})`);
+            lines.push("");
+          } else {
+            lines.push(`• ${entry.id.toUpperCase()} (${entry.name})`);
+            lines.push(entry.text);
+            lines.push("");
+          }
+        }
+
+        return { content: [{ type: "text", text: lines.join("\n").trim() }] };
+      }
+
+      // Preserve rate-limit, 404, 5xx, timeout, and abort errors without fanning out upstream calls.
+      // Fall back to parallel per-translation fetches only when an older upstream/mock rejects
+      // ?translations= with HTTP 400 or returns a legacy single-translation response shape.
+      if (isError(batchData) && getApiErrorHttpStatus(batchData) !== 400) {
+        return formatToolError(batchData, { reference });
+      }
+
       const results = await Promise.all(
         requested.map(async (tid) => {
           const params = new URLSearchParams({ translation: tid });
@@ -1198,7 +1268,18 @@ Examples: id="G25", id="G25" book="John", id="H7225" translation="web" source="w
         lines.push("");
       }
 
-      return { content: [{ type: "text", text: lines.join("\n").trim() }] };
+      return {
+        content: [{ type: "text", text: lines.join("\n").trim() }],
+        structuredContent: {
+          books: data.map((book) => ({
+            id: book.id,
+            name: book.name,
+            testament: book.testament,
+            chapters: book.chapters,
+            aliases: book.aliases ?? [],
+          })),
+        },
+      };
     }
   );
 
@@ -1225,12 +1306,37 @@ Examples: id="G25", id="G25" book="John", id="H7225" translation="web" source="w
 
       for (const t of data) {
         lines.push(`• ${t.id.toUpperCase()} - ${t.name}`);
-        lines.push(`  ${t.description}`);
-        lines.push(`  Language: ${t.language} | License: ${t.license}`);
+        lines.push(`  ${t.description ?? ""}`);
+        lines.push(`  Language: ${t.language} | License: ${t.license ?? ""}`);
         lines.push("");
       }
 
-      return { content: [{ type: "text" as const, text: lines.join("\n").trim() }] };
+      const structuredTranslations = data.map((t) => {
+        const direction = resolveTranslationDirection(t);
+        const script = resolveTranslationScript(t);
+        return {
+          id: t.id.toLowerCase(),
+          name: t.name,
+          shortName: t.id.toUpperCase(),
+          language: t.language,
+          direction,
+          script,
+          ...(t.license !== undefined ? { license: t.license } : {}),
+          ...(t.description !== undefined ? { description: t.description } : {}),
+          ...(t.revision !== undefined ? { revision: t.revision } : {}),
+          ...(t.verse_count !== undefined ? { verse_count: t.verse_count } : {}),
+          ...(t.testaments !== undefined ? { testaments: t.testaments } : {}),
+          ...(t.versification !== undefined ? { versification: t.versification } : {}),
+          ...(t.has_words !== undefined ? { has_words: t.has_words } : {}),
+          ...(t.has_layout !== undefined ? { has_layout: t.has_layout } : {}),
+          ...(t.has_segments !== undefined ? { has_segments: t.has_segments } : {}),
+        };
+      });
+
+      return {
+        content: [{ type: "text" as const, text: lines.join("\n").trim() }],
+        structuredContent: { translations: structuredTranslations },
+      };
     }
   );
 

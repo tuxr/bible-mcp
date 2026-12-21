@@ -1,3 +1,4 @@
+import { EXT_APPS_APP_IIFE } from "./ext-apps-bundle.ts";
 import { BIBLE_READER_INLINE_UTILS } from "./translation-utils.ts";
 
 export const BIBLE_READER_HTML = `<!DOCTYPE html>
@@ -569,9 +570,10 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
   </dialog>
 
   <script type="module">
-    import { App } from "https://unpkg.com/@modelcontextprotocol/ext-apps@1.0.1/dist/src/app-with-deps.js";
+    ${EXT_APPS_APP_IIFE}
+    const { App } = __McpExtApps;
 
-    const app = new App({ name: "Bible Reader", version: "1.0.0" });
+    const app = new App({ name: "Bible Reader", version: "2.2.0" });
     const contentEl = document.getElementById("content");
     const menuBackdrop = document.getElementById("menuBackdrop");
     const bookListEl = document.getElementById("bookList");
@@ -903,8 +905,10 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
             arguments: {},
           });
         });
-        const text = result.content?.[0]?.text || "";
-        const parsed = parseTranslationsList(text);
+        const structured = extractStructuredTranslations(result.structuredContent);
+        const parsed = structured.length
+          ? structured
+          : parseTranslationsList(result.content?.[0]?.text || "");
         if (!parsed.length) {
           translationsCache = null;
           translationsError = "No translations returned";
@@ -947,9 +951,9 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
             arguments: {}
           });
         });
-        // Parse the text response to extract book data
-        const text = result.content?.[0]?.text || "";
-        const books = parseBookList(text);
+        // Prefer typed structuredContent; fall back to legacy text parser if stripped by host
+        const structuredBooks = extractStructuredBooks(result.structuredContent);
+        const books = structuredBooks || parseBookList(result.content?.[0]?.text || "");
         if (!Object.values(books).some(group => group.length)) throw Error("No books");
         bookListCache = books;
         if (menuBackdrop.open) renderBookList(bookSearchEl.value);

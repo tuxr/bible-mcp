@@ -3,10 +3,14 @@ import assert from "node:assert/strict";
 import vm from "node:vm";
 import {
   BIBLE_READER_INLINE_UTILS,
+  extractStructuredBooks,
+  extractStructuredTranslations,
   isRtlContent,
   isRtlTranslation,
   parseTranslationsList,
   readerStructuredContent,
+  resolveTranslationDirection,
+  resolveTranslationScript,
 } from "./translation-utils.ts";
 
 const LIST_TRANSLATIONS_SAMPLE = `📚 AVAILABLE TRANSLATIONS
@@ -29,6 +33,8 @@ function loadInlineUtils(currentTranslation = "web") {
   vm.runInNewContext(BIBLE_READER_INLINE_UTILS, ctx);
   return ctx as {
     isRtlContent: typeof isRtlContent;
+    extractStructuredTranslations: typeof extractStructuredTranslations;
+    extractStructuredBooks: typeof extractStructuredBooks;
     parseTranslationsList: typeof parseTranslationsList;
   };
 }
@@ -67,6 +73,38 @@ describe("isRtlTranslation", () => {
     assert.equal(
       isRtlTranslation({ id: "kjv", name: "KJV", language: "en" }),
       false
+    );
+  });
+
+  it("detects broader BCP-47 RTL languages and script subtags via scripture-contracts", () => {
+    assert.equal(isRtlTranslation({ id: "arab", name: "Arabic", language: "ar" }), true);
+    assert.equal(isRtlTranslation({ id: "pesh", name: "Peshitta", language: "syr" }), true);
+    assert.equal(isRtlTranslation({ id: "farsi", name: "Persian", language: "fa-IR" }), true);
+    assert.equal(isRtlTranslation({ id: "az", name: "Azeri", language: "az-Arab" }), true);
+    assert.equal(isRtlTranslation({ id: "arabizi", name: "Arabizi", language: "ar-Latn" }), false);
+    assert.equal(isRtlTranslation({ id: "sblgnt", name: "SBLGNT", language: "grc" }), false);
+  });
+
+  it("honors explicit direction and script capability fields from /v1/translations", () => {
+    assert.equal(
+      isRtlTranslation({ id: "custom", name: "Custom", language: "en", direction: "rtl" }),
+      true
+    );
+    assert.equal(
+      isRtlTranslation({ id: "wlc", name: "WLC", language: "he", direction: "ltr" }),
+      false
+    );
+    assert.equal(
+      resolveTranslationDirection({ id: "custom", name: "Custom", script: "Syrc" }),
+      "rtl"
+    );
+    assert.equal(
+      resolveTranslationScript({ id: "custom", name: "Custom", language: "ar", script: "Arab" }),
+      "Arab"
+    );
+    assert.equal(
+      resolveTranslationScript({ id: "sblgnt", name: "SBLGNT", language: "grc" }),
+      "Grek"
     );
   });
 });
@@ -150,7 +188,55 @@ describe("readerStructuredContent", () => {
       { id: "web", name: "WEB", language: "en" }
     );
     assert.equal(result.direction, "ltr");
+    assert.equal(result.script, "Latn");
     assert.equal(result.language, "en");
+  });
+
+  it("honors explicit direction and script capability metadata", () => {
+    const result = readerStructuredContent(
+      { viewType: "verses" },
+      { id: "svd", name: "Smith & Van Dyck", language: "ar", direction: "rtl", script: "Arab" }
+    );
+    assert.equal(result.direction, "rtl");
+    assert.equal(result.script, "Arab");
+    assert.equal(result.language, "ar");
+  });
+});
+
+describe("extractStructuredTranslations and extractStructuredBooks", () => {
+  it("extracts typed translations including direction and script capabilities", () => {
+    const extracted = extractStructuredTranslations({
+      translations: [
+        { id: "WEB", name: "World English Bible", shortName: "WEB", language: "en", direction: "ltr", script: "Latn" },
+        { id: "wlc", name: "Westminster Leningrad Codex", language: "he", direction: "rtl", script: "Hebr" },
+        { id: "", name: "Invalid" },
+        null,
+      ],
+    });
+    assert.deepEqual(extracted, [
+      { id: "web", name: "World English Bible", shortName: "WEB", language: "en", direction: "ltr", script: "Latn" },
+      { id: "wlc", name: "Westminster Leningrad Codex", shortName: "WLC", language: "he", direction: "rtl", script: "Hebr" },
+    ]);
+    assert.deepEqual(extractStructuredTranslations(null), []);
+    assert.deepEqual(extractStructuredTranslations({}), []);
+  });
+
+  it("extracts typed books grouped by testament and bounds chapter counts", () => {
+    const extracted = extractStructuredBooks({
+      books: [
+        { id: "GEN", name: "Genesis", testament: "OT", chapters: 50 },
+        { id: "JHN", name: "John", testament: "nt", chapters: 21 },
+        { id: "TOB", name: "Tobit", testament: "AP", chapters: 999 },
+        { id: "BAD", name: "Unknown", testament: "XX", chapters: 5 },
+      ],
+    });
+    assert.deepEqual(extracted, {
+      OT: [{ id: "GEN", name: "Genesis", chapters: 50 }],
+      NT: [{ id: "JHN", name: "John", chapters: 21 }],
+      AP: [{ id: "TOB", name: "Tobit", chapters: 200 }],
+    });
+    assert.equal(extractStructuredBooks({ books: [] }), null);
+    assert.equal(extractStructuredBooks(undefined), null);
   });
 });
 
@@ -160,16 +246,51 @@ describe("BIBLE_READER_INLINE_UTILS parity", () => {
     const cases: Array<Parameters<typeof isRtlContent>> = [
       [{ direction: "rtl", translation: { id: "web", name: "WEB" } }],
       [{ direction: "ltr", translation: { id: "wlc", name: "WLC" } }],
+      [{ translation: { id: "custom", name: "Custom", direction: "rtl" } }],
       [{ language: "he", translation: { id: "hebrew", name: "Hebrew" } }],
+      [{ language: "ar-SA", translation: { id: "svd", name: "Arabic" } }],
+      [{ language: "syr", translation: { id: "pesh", name: "Peshitta" } }],
+      [{ language: "az-Arab", translation: { id: "az", name: "Azeri" } }],
+      [{ language: "ar-Latn", translation: { id: "arabizi", name: "Arabizi" } }],
+      [{ script: "Hebr", translation: { id: "custom", name: "Custom" } }],
+      [{ language: "grc", translation: { id: "sblgnt", name: "SBLGNT" } }],
+      [{}, "wlc"],
       [null],
     ];
 
     for (const args of cases) {
       assert.equal(
         inline.isRtlContent(args[0], args[1]),
-        isRtlContent(args[0], args[1])
+        isRtlContent(args[0], args[1]),
+        `parity mismatch for ${JSON.stringify(args)}`
       );
     }
+  });
+
+  it("inline extractStructuredTranslations and extractStructuredBooks match module implementation", () => {
+    const inline = loadInlineUtils();
+    const translationsPayload = {
+      translations: [
+        { id: "BSB", name: "Berean Standard Bible", shortName: "BSB", language: "en", direction: "ltr", script: "Latn" },
+        { id: "wlc", name: "Westminster Leningrad Codex", language: "he", direction: "rtl", script: "Hebr" },
+      ],
+    };
+    assert.equal(
+      JSON.stringify(inline.extractStructuredTranslations(translationsPayload)),
+      JSON.stringify(extractStructuredTranslations(translationsPayload))
+    );
+
+    const booksPayload = {
+      books: [
+        { id: "GEN", name: "Genesis", testament: "OT", chapters: 50 },
+        { id: "JHN", name: "John", testament: "NT", chapters: 21 },
+        { id: "PS2", name: "Psalm 151", testament: "AP", chapters: 1 },
+      ],
+    };
+    assert.equal(
+      JSON.stringify(inline.extractStructuredBooks(booksPayload)),
+      JSON.stringify(extractStructuredBooks(booksPayload))
+    );
   });
 
   it("inline parseTranslationsList matches module implementation", () => {
