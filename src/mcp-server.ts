@@ -826,14 +826,48 @@ function formatCrossReferences(
   return lines.join("\n");
 }
 
+export interface CreateServerOptions {
+  /** Optional fire-and-forget telemetry hook for each MCP tool invocation (no PII). */
+  onToolCall?: (toolName: string, status: "ok" | "error", durationMs: number) => void;
+}
+
 // =============================================================================
 // MCP Server Factory (new instance per request to avoid cross-client data leaks)
 // =============================================================================
-export function createServer(fetchApi: FetchApi) {
+export function createServer(fetchApi: FetchApi, options?: CreateServerOptions) {
   const server = new McpServer({
     name: "Lucet Bible MCP",
     version: SERVER_VERSION,
   });
+
+  const onToolCall = options?.onToolCall;
+  if (onToolCall) {
+    const originalRegisterTool = server.registerTool.bind(server);
+    server.registerTool = ((...args: Parameters<typeof originalRegisterTool>) => {
+      const [name, config, cb] = args;
+      const wrappedCb = (async (...cbArgs: unknown[]) => {
+        const startedAt = Date.now();
+        let status: "ok" | "error" = "ok";
+        try {
+          const result = await (cb as (...a: unknown[]) => Promise<unknown>)(...cbArgs);
+          if (result && typeof result === "object" && (result as { isError?: boolean }).isError) {
+            status = "error";
+          }
+          return result;
+        } catch (err) {
+          status = "error";
+          throw err;
+        } finally {
+          try {
+            onToolCall(name, status, Math.max(0, Date.now() - startedAt));
+          } catch {
+            // Analytics must never fail a tool call
+          }
+        }
+      }) as typeof cb;
+      return originalRegisterTool(name, config, wrappedCb);
+    }) as typeof server.registerTool;
+  }
 
   // ===========================================================================
   // TOOL: Get Cross-References

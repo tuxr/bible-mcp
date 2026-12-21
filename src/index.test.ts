@@ -587,4 +587,56 @@ describe("Worker isolate handler cache stabilization", () => {
     assert.equal(fetcherA.calls, 1);
     assert.equal(fetcherB.calls, 1);
   });
+
+  it("emits zero-PII Analytics Engine data points for MCP tool calls and swallows write errors", async () => {
+    const points: AnalyticsEngineDataPoint[] = [];
+    const analytics: AnalyticsEngineDataset = {
+      writeDataPoint(point) {
+        points.push(point ?? {});
+      },
+    };
+    const fetcher = {
+      fetch: async () =>
+        new Response(JSON.stringify(MOCK_WEB_VERSE_RESPONSE), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+    } as unknown as Fetcher;
+
+    const okRes = await worker.fetch(
+      createMcpToolCallRequest("get_verse", { reference: "John 3:16" }),
+      { BIBLE_API: fetcher, ANALYTICS: analytics },
+      mockCtx
+    );
+    assert.equal(okRes.status, 200);
+    await okRes.text();
+    assert.equal(points.length, 1);
+    assert.deepEqual(points[0]?.blobs, ["mcp_tool", "get_verse", "ok"]);
+    assert.deepEqual(points[0]?.indexes, ["mcp_tool"]);
+    assert.equal(points[0]?.doubles?.[0], 1);
+    assert.equal(typeof points[0]?.doubles?.[1], "number");
+
+    const readRes = await worker.fetch(
+      createMcpToolCallRequest("read_bible", { reference: "John 3:16" }),
+      { BIBLE_API: fetcher, ANALYTICS: analytics },
+      mockCtx
+    );
+    assert.equal(readRes.status, 200);
+    await readRes.text();
+    assert.equal(points.length, 2);
+    assert.deepEqual(points[1]?.blobs, ["mcp_tool", "read_bible", "ok"]);
+
+    const throwingAnalytics: AnalyticsEngineDataset = {
+      writeDataPoint() {
+        throw new Error("analytics down");
+      },
+    };
+    const resilientRes = await worker.fetch(
+      createMcpToolCallRequest("read_bible", { reference: "John 3:16" }),
+      { BIBLE_API: fetcher, ANALYTICS: throwingAnalytics },
+      mockCtx
+    );
+    assert.equal(resilientRes.status, 200);
+    assert.match(await resilientRes.text(), /John 3:16/);
+  });
 });

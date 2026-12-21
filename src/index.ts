@@ -9,6 +9,7 @@ import { createServer, SERVER_VERSION } from "./mcp-server.ts";
 
 export interface Env extends BibleApiEnv {
   MCP_RATE_LIMITER?: RateLimit;
+  ANALYTICS?: AnalyticsEngineDataset;
 }
 
 const MCP_RATE_LIMIT_PERIOD_SECONDS = 60;
@@ -144,10 +145,20 @@ function withSecurityHeaders(response: Response): Response {
 // with a native workerd Fetcher singleton fallback if workerd constructs fresh
 // wrapper instances per request, and a bounded URL Map for BIBLE_API_URL mode.
 // =============================================================================
-const mcpHandlerByBinding = new WeakMap<Fetcher, StatelessMcpHandler>();
-const mcpHandlerByUrl = new Map<string, StatelessMcpHandler>();
+const mcpHandlerByBinding = new WeakMap<
+  Fetcher,
+  { handler: StatelessMcpHandler; analyticsRef: { current?: AnalyticsEngineDataset } }
+>();
+const mcpHandlerByUrl = new Map<
+  string,
+  { handler: StatelessMcpHandler; analyticsRef: { current?: AnalyticsEngineDataset } }
+>();
 let nativeBindingHandler:
-  | { handler: StatelessMcpHandler; envRef: BibleApiEnv }
+  | {
+      handler: StatelessMcpHandler;
+      envRef: BibleApiEnv;
+      analyticsRef: { current?: AnalyticsEngineDataset };
+    }
   | undefined;
 
 function isNativeWorkerdFetcher(fetcher: Fetcher): boolean {
@@ -168,8 +179,22 @@ function isNativeWorkerdFetcher(fetcher: Fetcher): boolean {
   }
 }
 
-function buildStatelessHandler(apiEnv: BibleApiEnv): StatelessMcpHandler {
+function buildStatelessHandler(
+  apiEnv: BibleApiEnv,
+  analyticsRef: { current?: AnalyticsEngineDataset }
+): StatelessMcpHandler {
   const baseFetchApi = createFetchApi(apiEnv);
+  const onToolCall = (toolName: string, status: "ok" | "error", durationMs: number) => {
+    try {
+      analyticsRef.current?.writeDataPoint({
+        blobs: ["mcp_tool", toolName, status],
+        doubles: [1, durationMs],
+        indexes: ["mcp_tool"],
+      });
+    } catch {
+      // Analytics must never fail a tool invocation
+    }
+  };
   // Public, unauthenticated, read-only MCP endpoint accessed by arbitrary browser-based clients
   return createMcpHandler(
     (reqCtx) => {
@@ -177,7 +202,7 @@ function buildStatelessHandler(apiEnv: BibleApiEnv): StatelessMcpHandler {
       const fetchApi: FetchApi = clientIp
         ? (path, opts) => baseFetchApi(path, { ...opts, clientIp })
         : baseFetchApi;
-      return createServer(fetchApi);
+      return createServer(fetchApi, { onToolCall });
     },
     {
       allowedOriginHostnames: "*",
@@ -190,29 +215,40 @@ function getMcpHandler(env: Env): StatelessMcpHandler {
     // Always check WeakMap keyed by Fetcher identity first.
     const byIdentity = mcpHandlerByBinding.get(env.BIBLE_API);
     if (byIdentity) {
-      if (nativeBindingHandler && byIdentity === nativeBindingHandler.handler) {
+      byIdentity.analyticsRef.current = env.ANALYTICS;
+      if (nativeBindingHandler && byIdentity.handler === nativeBindingHandler.handler) {
         nativeBindingHandler.envRef.BIBLE_API = env.BIBLE_API;
       }
-      return byIdentity;
+      return byIdentity.handler;
     }
 
     if (isNativeWorkerdFetcher(env.BIBLE_API)) {
       if (!nativeBindingHandler) {
         const envRef: BibleApiEnv = { BIBLE_API: env.BIBLE_API };
+        const analyticsRef: { current?: AnalyticsEngineDataset } = { current: env.ANALYTICS };
         nativeBindingHandler = {
           envRef,
-          handler: buildStatelessHandler(envRef),
+          analyticsRef,
+          handler: buildStatelessHandler(envRef, analyticsRef),
         };
       } else {
         nativeBindingHandler.envRef.BIBLE_API = env.BIBLE_API;
+        nativeBindingHandler.analyticsRef.current = env.ANALYTICS;
       }
-      mcpHandlerByBinding.set(env.BIBLE_API, nativeBindingHandler.handler);
+      mcpHandlerByBinding.set(env.BIBLE_API, {
+        handler: nativeBindingHandler.handler,
+        analyticsRef: nativeBindingHandler.analyticsRef,
+      });
       return nativeBindingHandler.handler;
     }
 
-    const created = buildStatelessHandler({ BIBLE_API: env.BIBLE_API });
+    const analyticsRef: { current?: AnalyticsEngineDataset } = { current: env.ANALYTICS };
+    const created = {
+      handler: buildStatelessHandler({ BIBLE_API: env.BIBLE_API }, analyticsRef),
+      analyticsRef,
+    };
     mcpHandlerByBinding.set(env.BIBLE_API, created);
-    return created;
+    return created.handler;
   }
 
   const normalizedUrl = (env.BIBLE_API_URL || DEFAULT_BIBLE_API_URL).replace(/\/+$/, "");
@@ -224,10 +260,16 @@ function getMcpHandler(env: Env): StatelessMcpHandler {
         mcpHandlerByUrl.delete(oldestKey);
       }
     }
-    cached = buildStatelessHandler({ BIBLE_API_URL: normalizedUrl });
+    const analyticsRef: { current?: AnalyticsEngineDataset } = { current: env.ANALYTICS };
+    cached = {
+      handler: buildStatelessHandler({ BIBLE_API_URL: normalizedUrl }, analyticsRef),
+      analyticsRef,
+    };
     mcpHandlerByUrl.set(normalizedUrl, cached);
+  } else {
+    cached.analyticsRef.current = env.ANALYTICS;
   }
-  return cached;
+  return cached.handler;
 }
 
 // Short-lived isolate cache for /v1/health probes so burst health checks do not

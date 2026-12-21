@@ -38,6 +38,11 @@ enabled = true
 head_sampling_rate = 0.1
 persist = true
 
+# Privacy-first product analytics (zero cookies, zero PII, zero D1 writes)
+[[analytics_engine_datasets]]
+binding = "ANALYTICS"
+dataset = "lucet_events"
+
 # Custom domain (configured via Cloudflare dashboard)
 # https://mcp.lucetbible.com/mcp
 [[routes]]
