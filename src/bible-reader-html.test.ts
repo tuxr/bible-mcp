@@ -308,7 +308,7 @@ describe("self-contained bundled ext-apps and structuredContent loaders (M3)", (
     ctx.globalThis = ctx;
     ctx.self = ctx;
     const app = vm.runInNewContext(
-      `"use strict";\n${EXT_APPS_APP_IIFE}\nconst { App } = __McpExtApps;\nnew App({ name: "Bible Reader", version: "2.2.0" });`,
+      `"use strict";\n${EXT_APPS_APP_IIFE}\nconst { App } = __McpExtApps;\nnew App({ name: "Bible Reader", version: "1.0.0" });`,
       ctx
     ) as { connect?: unknown; callServerTool?: unknown; getHostContext?: unknown };
     assert.equal(typeof app.connect, "function");

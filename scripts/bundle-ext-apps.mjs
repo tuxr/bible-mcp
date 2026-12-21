@@ -43,7 +43,10 @@ if (result.errors.length > 0 || result.outputFiles.length !== 1) {
   throw new Error("Failed to bundle @modelcontextprotocol/ext-apps");
 }
 
-// Defensively neutralize HTML script-closing / comment sequences before inline embedding.
+// Defensively neutralize HTML script-closing (`</script`) and HTML comment (`<!--`)
+// sequences before inline embedding inside `<script type="module">`. The current
+// esbuild output contains neither, and bible-reader-html.test.ts verifies both
+// absence of these sequences and strict-mode execution of the generated bundle.
 const safeBundle = result.outputFiles[0].text
   .replace(/<\/script/gi, "<\\/script")
   .replace(/<!--/g, "<\\!--")

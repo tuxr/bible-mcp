@@ -573,7 +573,7 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
     ${EXT_APPS_APP_IIFE}
     const { App } = __McpExtApps;
 
-    const app = new App({ name: "Bible Reader", version: "2.2.0" });
+    const app = new App({ name: "Bible Reader", version: "1.0.0" });
     const contentEl = document.getElementById("content");
     const menuBackdrop = document.getElementById("menuBackdrop");
     const bookListEl = document.getElementById("bookList");

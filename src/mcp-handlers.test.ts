@@ -989,7 +989,7 @@ describe("MCP tool annotations, new tools, prompts, and resources", () => {
     assert.match(text, /WLC: Unavailable \(John is not available in wlc\)/);
   });
 
-  it("compare_translations falls back cleanly to parallel per-translation fetches on legacy single-translation responses or HTTP 400", async () => {
+  it("compare_translations falls back to parallel per-translation fetches only on legacy single-translation shape and fails fast in 1 fetch on HTTP 400", async () => {
     // 1. Legacy upstream ignores ?translations= and returns a single VerseResponse shape
     const legacyMock = createRouteMockFetchApi((path) => {
       if (path.includes("translations=")) {
@@ -1024,44 +1024,129 @@ describe("MCP tool annotations, new tools, prompts, and resources", () => {
     // 1 batch probe + 3 fallback calls
     assert.equal(legacyMock.requestedPaths.length, 4);
 
-    // 2. Older upstream rejects ?translations= with HTTP 400
+    // 2. Upstream HTTP 400 (invalid reference or over-budget range) MUST fail fast in exactly 1 fetch
     const badRequestPaths: string[] = [];
     const badRequestFetchApi = createTestFetchApi(async (input) => {
       const url = new URL(String(input));
       const path = url.pathname.replace(/^\/v1/, "") + url.search;
       badRequestPaths.push(path);
-      if (path.includes("translations=")) {
-        return new Response(JSON.stringify({ error: "Unknown parameter: translations" }), {
+      return new Response(
+        JSON.stringify({ error: "Request exceeds maximum of 200 verses" }),
+        {
           status: 400,
           headers: { "Content-Type": "application/json" },
-        });
-      }
-      if (path.includes("translation=web")) {
-        return new Response(JSON.stringify(MOCK_WEB_VERSE_RESPONSE), {
-          status: 200,
+        }
+      );
+    });
+
+    const badRefResult = await callMcpTool(
+      createServer(badRequestFetchApi),
+      "compare_translations",
+      { reference: "Psalm 1-150", translations: ["bsb", "web", "kjv", "sblgnt", "tcgnt", "wlc"] }
+    );
+    assert.equal(badRefResult.isError, true);
+    assert.match(
+      (badRefResult.content as Array<{ type: string; text: string }>)[0].text,
+      /Request exceeds maximum of 200 verses/
+    );
+    assert.equal(badRequestPaths.length, 1);
+  });
+
+  it("compare_translations preserves partial results when one translation ID returns 404 Translation not found", async () => {
+    const requestedPaths: string[] = [];
+    const fetchApi = createTestFetchApi(async (input) => {
+      const url = new URL(String(input));
+      const path = url.pathname.replace(/^\/v1/, "") + url.search;
+      requestedPaths.push(path);
+
+      if (path === "/verses/John%203%3A16?translations=bsb,web,xyz") {
+        return new Response(JSON.stringify({ error: "Translation not found: xyz" }), {
+          status: 404,
           headers: { "Content-Type": "application/json" },
         });
       }
-      if (path.includes("translation=kjv")) {
-        return new Response(JSON.stringify(MOCK_KJV_VERSE_RESPONSE), {
-          status: 200,
+      if (path === "/verses/John%203%3A16?translations=bsb,web") {
+        return new Response(
+          JSON.stringify({
+            reference: "John 3:16",
+            translations: [
+              {
+                id: "bsb",
+                name: "Berean Standard Bible",
+                language: "en",
+                direction: "ltr",
+                script: "Latn",
+                versification: "english",
+                available: true,
+                verses: [],
+                text: "For God so loved the world that He gave His one and only Son.",
+              },
+              {
+                id: "web",
+                name: "World English Bible",
+                language: "en",
+                direction: "ltr",
+                script: "Latn",
+                versification: "english",
+                available: true,
+                verses: [],
+                text: MOCK_WEB_VERSE_RESPONSE.text,
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (path === "/verses/John%203%3A16?translations=bsb,xyz") {
+        return new Response(JSON.stringify({ error: "Translation not found: xyz" }), {
+          status: 404,
           headers: { "Content-Type": "application/json" },
         });
+      }
+      if (path === "/verses/John%203%3A16?translation=bsb") {
+        return new Response(
+          JSON.stringify({
+            ...MOCK_WEB_VERSE_RESPONSE,
+            translation: { id: "bsb", name: "Berean Standard Bible", language: "en" },
+            text: "For God so loved the world that He gave His one and only Son.",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
       }
       return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
     });
 
-    const fallbackResult = await callMcpTool(
-      createServer(badRequestFetchApi),
-      "compare_translations",
-      { reference: "John 3:16", translations: ["web", "kjv"] }
-    );
-    assert.equal(fallbackResult.isError, undefined);
-    const fallbackText = (fallbackResult.content as Array<{ type: string; text: string }>)[0].text;
-    assert.match(fallbackText, /WEB \(World English Bible\)/);
-    assert.match(fallbackText, /KJV \(King James Version\)/);
-    // 1 batch 400 + 2 parallel fallback calls
-    assert.equal(badRequestPaths.length, 3);
+    const server = createServer(fetchApi);
+
+    // 2 valid + 1 unknown -> retries batch with ["bsb", "web"] and marks XYZ unavailable
+    const threeRes = await callMcpTool(server, "compare_translations", {
+      reference: "John 3:16",
+      translations: ["bsb", "web", "xyz"],
+    });
+    assert.equal(threeRes.isError, undefined);
+    const threeText = (threeRes.content as Array<{ type: string; text: string }>)[0].text;
+    assert.match(threeText, /BSB \(Berean Standard Bible\)/);
+    assert.match(threeText, /WEB \(World English Bible\)/);
+    assert.match(threeText, /XYZ: Unavailable \(Translation not found: xyz\)/);
+    assert.deepEqual(requestedPaths, [
+      "/verses/John%203%3A16?translations=bsb,web,xyz",
+      "/verses/John%203%3A16?translations=bsb,web",
+    ]);
+
+    // 1 valid + 1 unknown -> falls down to single-translation fetch for BSB and marks XYZ unavailable
+    requestedPaths.length = 0;
+    const twoRes = await callMcpTool(server, "compare_translations", {
+      reference: "John 3:16",
+      translations: ["bsb", "xyz"],
+    });
+    assert.equal(twoRes.isError, undefined);
+    const twoText = (twoRes.content as Array<{ type: string; text: string }>)[0].text;
+    assert.match(twoText, /BSB \(Berean Standard Bible\)/);
+    assert.match(twoText, /XYZ: Unavailable \(Translation not found: xyz\)/);
+    assert.deepEqual(requestedPaths, [
+      "/verses/John%203%3A16?translations=bsb,xyz",
+      "/verses/John%203%3A16?translation=bsb",
+    ]);
   });
 
   it("compare_translations rejects duplicate-only lists and errors when all translations fail without extra fan-out on 404", async () => {
@@ -1341,7 +1426,7 @@ describe("MCP tool annotations, new tools, prompts, and resources", () => {
     });
   });
 
-  it("get_verse and get_chapter attach typed structuredContent with direction/script while preserving text fallback", async () => {
+  it("get_verse and get_chapter omit redundant structuredContent to avoid duplicating LLM context tokens", async () => {
     const server = createBibleDataServer();
 
     const verseRes = await callMcpTool(server, "get_verse", {
@@ -1350,18 +1435,7 @@ describe("MCP tool annotations, new tools, prompts, and resources", () => {
     });
     assert.equal(verseRes.isError, undefined);
     assert.match((verseRes.content as Array<{ type: string; text: string }>)[0].text, /בְּרֵאשִׁית/);
-    const verseStructured = verseRes.structuredContent as {
-      reference?: string;
-      direction?: string;
-      script?: string;
-      language?: string;
-      verses?: unknown[];
-    };
-    assert.equal(verseStructured.reference, "Genesis 1:1");
-    assert.equal(verseStructured.direction, "rtl");
-    assert.equal(verseStructured.script, "Hebr");
-    assert.equal(verseStructured.language, "he");
-    assert.equal(verseStructured.verses?.length, 1);
+    assert.equal(verseRes.structuredContent, undefined);
 
     const chapterRes = await callMcpTool(server, "get_chapter", {
       book: "Genesis",
@@ -1370,18 +1444,7 @@ describe("MCP tool annotations, new tools, prompts, and resources", () => {
     });
     assert.equal(chapterRes.isError, undefined);
     assert.match((chapterRes.content as Array<{ type: string; text: string }>)[0].text, /Genesis 1/);
-    const chapterStructured = chapterRes.structuredContent as {
-      chapter?: number;
-      direction?: string;
-      script?: string;
-      language?: string;
-      verses?: unknown[];
-    };
-    assert.equal(chapterStructured.chapter, 1);
-    assert.equal(chapterStructured.direction, "rtl");
-    assert.equal(chapterStructured.script, "Hebr");
-    assert.equal(chapterStructured.language, "he");
-    assert.equal(chapterStructured.verses?.length, 1);
+    assert.equal(chapterRes.structuredContent, undefined);
   });
 
   it("renders all three MCP prompts and serves the self-contained Bible Reader UI resource without unpkg.com", async () => {

@@ -802,17 +802,7 @@ Supports comma-separated references with context inheritance:
         data.text,
       ].join("\n");
 
-      return {
-        content: [{ type: "text", text: output }],
-        structuredContent: readerStructuredContent(
-          {
-            reference: data.reference,
-            verses: data.verses,
-            text: data.text,
-          },
-          data.translation
-        ),
-      };
+      return { content: [{ type: "text", text: output }] };
     }
   );
 
@@ -889,21 +879,7 @@ Examples: ("Genesis", 1), ("PSA", 23), ("JHN", 3, translation="sblgnt", include_
         `Navigation: ${navParts.join(" | ") || "End of " + (TESTAMENT_LABELS[data.book.testament] ?? data.book.testament)}`
       );
 
-      return {
-        content: [{ type: "text", text: lines.join("\n") }],
-        structuredContent: readerStructuredContent(
-          {
-            book: data.book,
-            chapter: data.chapter,
-            verses: data.verses,
-            verse_count: data.verse_count,
-            navigation: data.navigation,
-            ...(include_words && data.lexicon ? { lexicon: data.lexicon } : {}),
-            ...(include_words && data.attribution ? { attribution: data.attribution } : {}),
-          },
-          data.translation
-        ),
-      };
+      return { content: [{ type: "text", text: lines.join("\n") }] };
     }
   );
 
@@ -931,42 +907,110 @@ Examples: ("John 3:16", ["bsb", "web", "kjv", "sblgnt"]), ("Genesis 1:1", ["bsb"
       }
 
       const encodedRef = encodeURIComponent(reference);
-      const batchPath = `/verses/${encodedRef}?translations=${requested.map(encodeURIComponent).join(",")}`;
-      const batchData = await fetchApi<CompareVersesApiResponse | VerseResponse>(batchPath);
+      const unknownErrors = new Map<string, string>();
+      let remaining = [...requested];
+      let legacyFallback = false;
 
-      if (!isError(batchData) && isCompareVersesResponse(batchData)) {
-        const availableEntries = batchData.translations.filter((t) => t.available);
-        if (availableEntries.length === 0) {
-          const firstErr = batchData.translations.find((t) => t.error)?.error;
-          return formatToolError(
-            { error: firstErr ?? `Could not find passage: ${reference}` },
-            { reference }
-          );
-        }
+      // Retry only when the batch endpoint reports a specific unknown translation ID (404),
+      // shrinking `remaining` strictly on every step so the loop is bounded by requested.length.
+      while (remaining.length >= COMPARE_MIN_TRANSLATIONS) {
+        const batchPath = `/verses/${encodedRef}?translations=${remaining.map(encodeURIComponent).join(",")}`;
+        const batchData = await fetchApi<CompareVersesApiResponse | VerseResponse>(batchPath);
 
-        const lines = [`📖 ${batchData.reference} — Translation Comparison`, ""];
-        for (const entry of batchData.translations) {
-          if (!entry.available) {
-            const reason = entry.error || "Not available for this passage";
-            lines.push(`• ${entry.id.toUpperCase()}: Unavailable (${reason})`);
-            lines.push("");
-          } else {
-            lines.push(`• ${entry.id.toUpperCase()} (${entry.name})`);
-            lines.push(entry.text);
-            lines.push("");
+        if (!isError(batchData)) {
+          if (!isCompareVersesResponse(batchData)) {
+            legacyFallback = true;
+            break;
           }
+
+          const availableEntries = batchData.translations.filter((t) => t.available);
+          if (availableEntries.length === 0) {
+            const firstErr = batchData.translations.find((t) => t.error)?.error;
+            return formatToolError(
+              { error: firstErr ?? `Could not find passage: ${reference}` },
+              { reference }
+            );
+          }
+
+          const byId = new Map(
+            batchData.translations.map((entry) => [entry.id.toLowerCase(), entry])
+          );
+          const lines = [`📖 ${batchData.reference} — Translation Comparison`, ""];
+          for (const tid of requested) {
+            const unknownReason = unknownErrors.get(tid);
+            if (unknownReason !== undefined) {
+              lines.push(`• ${tid.toUpperCase()}: Unavailable (${unknownReason})`);
+              lines.push("");
+              continue;
+            }
+            const entry = byId.get(tid);
+            if (!entry || !entry.available) {
+              const reason = entry?.error || "Not available for this passage";
+              lines.push(`• ${tid.toUpperCase()}: Unavailable (${reason})`);
+              lines.push("");
+            } else {
+              lines.push(`• ${entry.id.toUpperCase()} (${entry.name})`);
+              lines.push(entry.text ?? "");
+              lines.push("");
+            }
+          }
+
+          return { content: [{ type: "text", text: lines.join("\n").trim() }] };
         }
 
-        return { content: [{ type: "text", text: lines.join("\n").trim() }] };
-      }
+        const httpStatus = getApiErrorHttpStatus(batchData);
+        const unknownMatch =
+          httpStatus === 404 || httpStatus === undefined
+            ? batchData.error.match(/Translation not found:\s*([^\s,]+)/i)
+            : null;
+        const missingId = unknownMatch?.[1]?.replace(/[.,;:!?]+$/, "").toLowerCase();
 
-      // Preserve rate-limit, 404, 5xx, timeout, and abort errors without fanning out upstream calls.
-      // Fall back to parallel per-translation fetches only when an older upstream/mock rejects
-      // ?translations= with HTTP 400 or returns a legacy single-translation response shape.
-      if (isError(batchData) && getApiErrorHttpStatus(batchData) !== 400) {
+        if (missingId && remaining.includes(missingId)) {
+          unknownErrors.set(missingId, batchData.error);
+          remaining = remaining.filter((id) => id !== missingId);
+          continue;
+        }
+
+        // Fail fast on HTTP 400 (bad reference / over-budget), 404 passage not found,
+        // 429 rate limits, 5xx, timeouts, and aborts without fanning out upstream calls.
         return formatToolError(batchData, { reference });
       }
 
+      if (!legacyFallback) {
+        if (remaining.length === 1) {
+          const validId = remaining[0];
+          const params = new URLSearchParams({ translation: validId });
+          const singleData = await fetchApi<VerseResponse>(
+            `/verses/${encodedRef}?${params.toString()}`
+          );
+          if (isError(singleData)) {
+            return formatToolError(singleData, { reference });
+          }
+
+          const lines = [`📖 ${singleData.reference} — Translation Comparison`, ""];
+          for (const tid of requested) {
+            if (tid === validId) {
+              lines.push(`• ${singleData.translation.id.toUpperCase()} (${singleData.translation.name})`);
+              lines.push(singleData.text ?? "");
+              lines.push("");
+            } else {
+              const reason = unknownErrors.get(tid) ?? "Not available for this passage";
+              lines.push(`• ${tid.toUpperCase()}: Unavailable (${reason})`);
+              lines.push("");
+            }
+          }
+          return { content: [{ type: "text", text: lines.join("\n").trim() }] };
+        }
+
+        const firstUnknown = unknownErrors.values().next().value;
+        return formatToolError(
+          { error: firstUnknown ?? `Could not find passage: ${reference}` },
+          { reference }
+        );
+      }
+
+      // Legacy fallback: only reached when an older upstream ignored ?translations=
+      // and returned a 200 single-translation response without a `translations` array.
       const results = await Promise.all(
         requested.map(async (tid) => {
           const params = new URLSearchParams({ translation: tid });
@@ -993,7 +1037,7 @@ Examples: ("John 3:16", ["bsb", "web", "kjv", "sblgnt"]), ("Genesis 1:1", ["bsb"
           lines.push("");
         } else {
           lines.push(`• ${data.translation.id.toUpperCase()} (${data.translation.name})`);
-          lines.push(data.text);
+          lines.push(data.text ?? "");
           lines.push("");
         }
       }
