@@ -6,7 +6,7 @@
  * Do not add runtime imports or environment-specific dependencies to this file.
  */
 
-export const SCRIPTURE_CONTRACTS_VERSION = "2026-12-21.3";
+export const SCRIPTURE_CONTRACTS_VERSION = "2026-12-21.4";
 
 // ---------------------------------------------------------------------------
 // Shared Pagination, Batching & Validation Constants
@@ -500,6 +500,13 @@ export interface TranslationApiResponse {
   direction: TextDirection;
   script: string;
   attribution?: Attribution[];
+}
+
+export type LexiconLanguage = "grc" | "he";
+
+export interface LexiconIdsApiResponse {
+  language: LexiconLanguage;
+  ids: string[];
 }
 
 export interface LexiconApiResponse {
