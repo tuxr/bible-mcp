@@ -813,12 +813,20 @@ describe("isChapterReference", () => {
     assert.deepEqual(isChapterReference("  Psalm 23  "), { isChapter: true, book: "Psalm", chapter: 23 });
     assert.deepEqual(isChapterReference("Jude 1"), { isChapter: true, book: "Jude", chapter: 1 });
     assert.deepEqual(isChapterReference("Obadiah 1"), { isChapter: true, book: "Obadiah", chapter: 1 });
-    assert.deepEqual(isChapterReference("PS2 1"), { isChapter: true, book: "PS2", chapter: 1 });
+    for (const apBook of ["PS2", "MAN", "SUS", "BEL", "LJE", "S3Y"]) {
+      assert.deepEqual(isChapterReference(`${apBook} 1`), {
+        isChapter: true,
+        book: apBook,
+        chapter: 1,
+      });
+      assert.deepEqual(isChapterReference(`${apBook} 5`), { isChapter: false });
+    }
+    assert.deepEqual(isChapterReference("Epistle of Jeremiah 5"), { isChapter: false });
+    assert.deepEqual(isChapterReference("Prayer of Azariah 5"), { isChapter: false });
     assert.deepEqual(isChapterReference("Jude 5"), { isChapter: false });
     assert.deepEqual(isChapterReference("Philemon 6"), { isChapter: false });
     assert.deepEqual(isChapterReference("3 John 4"), { isChapter: false });
     assert.deepEqual(isChapterReference("Obadiah 3"), { isChapter: false });
-    assert.deepEqual(isChapterReference("PS2 5"), { isChapter: false });
     assert.deepEqual(isChapterReference("Psalm 151 3"), { isChapter: false });
     assert.deepEqual(isChapterReference("Psalm 23, 24"), { isChapter: false });
     assert.deepEqual(isChapterReference("Romans 14:14, 22-23"), { isChapter: false });
@@ -2097,5 +2105,686 @@ describe("find_word_occurrences", () => {
     const highOffsetText = (highOffset.content as Array<{ type: string; text: string }>)[0].text;
     assert.match(highOffsetText, /No occurrences on this page \(offset 200 exceeds 135 matching verses\)\./);
     assert.match(highOffsetText, /Showing 0 of 135 verses/);
+  });
+});
+
+describe("Tracks 1 & 2: Footnotes, BSB aligned words, and new editions (msb, brenton, lxx)", () => {
+  const BSB_ALIGNED_WORDS = [
+    {
+      surface: "In the beginning",
+      start: 0,
+      end: 16,
+      original: "בְּרֵאשִׁ֖ית",
+      translit: "bə·rê·šîṯ",
+      strong: "H7225",
+      morph: "Prep-b | N-fs",
+    },
+    {
+      surface: "God",
+      start: 17,
+      end: 20,
+      original: "אֱלֹהִ֑ים",
+      translit: "’ĕ·lō·hîm",
+      strong: "H430",
+      morph: "N-mp",
+    },
+    {
+      surface: "shall not perish",
+      start: 21,
+      end: 37,
+      original: "ἀπόληται",
+      translit: "apolētai",
+      strong: "G622",
+      morph: "V-ASM-3S",
+      parts: [
+        {
+          surface: "μὴ",
+          original: "μὴ",
+          translit: "mē",
+          strong: "G3361",
+          morph: "Adv",
+        },
+        {
+          surface: "ἀπόληται",
+          original: "ἀπόληται",
+          translit: "apolētai",
+          strong: "G622",
+          morph: "V-ASM-3S",
+        },
+      ],
+    },
+    {
+      surface: "of silver",
+      start: 38,
+      end: 47,
+    },
+  ];
+
+  const BSB_NOTE_FOOTNOTES = [
+    {
+      index: 0,
+      kind: "note" as const,
+      offset: 16,
+      text: "Or When God began to create; see John 1:1.",
+      refs: [{ label: "John 1:1", target: "JHN 1:1" }],
+    },
+  ];
+
+  const SBLGNT_APPARATUS_FOOTNOTES = [
+    {
+      index: 0,
+      kind: "apparatus" as const,
+      offset: 12,
+      text: "WH Treg NIV ] RP adds τῆς",
+    },
+  ];
+
+  it("get_verse supports include_footnotes (note and apparatus) and omits Footnotes when false or empty", async () => {
+    const { fetchApi, requestedPaths } = createRouteMockFetchApi((path) => {
+      if (path === "/verses/Genesis%201%3A1?translation=bsb&footnotes=1") {
+        return {
+          reference: "Genesis 1:1",
+          translation: { id: "bsb", name: "Berean Standard Bible", language: "en" },
+          verses: [
+            {
+              book: "GEN",
+              book_name: "Genesis",
+              chapter: 1,
+              verse: 1,
+              text: "In the beginning God created the heavens and the earth.",
+              footnotes: BSB_NOTE_FOOTNOTES,
+            },
+          ],
+          text: "In the beginning God created the heavens and the earth.",
+        };
+      }
+      if (path === "/verses/Genesis%201%3A1?translation=bsb") {
+        return {
+          reference: "Genesis 1:1",
+          translation: { id: "bsb", name: "Berean Standard Bible", language: "en" },
+          verses: [
+            {
+              book: "GEN",
+              book_name: "Genesis",
+              chapter: 1,
+              verse: 1,
+              text: "In the beginning God created the heavens and the earth.",
+            },
+          ],
+          text: "In the beginning God created the heavens and the earth.",
+        };
+      }
+      if (path === "/verses/Matthew%201%3A1?translation=sblgnt&footnotes=1") {
+        return {
+          reference: "Matthew 1:1",
+          translation: { id: "sblgnt", name: "SBL Greek New Testament", language: "grc" },
+          verses: [
+            {
+              book: "MAT",
+              book_name: "Matthew",
+              chapter: 1,
+              verse: 1,
+              text: "Βίβλος γενέσεως Ἰησοῦ Χριστοῦ",
+              footnotes: SBLGNT_APPARATUS_FOOTNOTES,
+            },
+          ],
+          text: "Βίβλος γενέσεως Ἰησοῦ Χριστοῦ",
+        };
+      }
+      if (path === "/verses/Genesis%201%3A2?translation=msb&footnotes=1") {
+        return {
+          reference: "Genesis 1:2",
+          translation: { id: "msb", name: "Majority Standard Bible", language: "en" },
+          verses: [
+            {
+              book: "GEN",
+              book_name: "Genesis",
+              chapter: 1,
+              verse: 2,
+              text: "Now the earth was formless and void.",
+            },
+          ],
+          text: "Now the earth was formless and void.",
+        };
+      }
+      return "NOT_FOUND";
+    });
+    const server = createServer(fetchApi);
+
+    // Default / include_footnotes: false omits footnotes=1 and Footnotes section
+    const plain = await callMcpTool(server, "get_verse", {
+      reference: "Genesis 1:1",
+      translation: "bsb",
+      include_footnotes: false,
+    });
+    assert.equal(plain.isError, undefined);
+    assert.equal(plain.structuredContent, undefined);
+    assert.equal(requestedPaths[0], "/verses/Genesis%201%3A1?translation=bsb");
+    const plainText = (plain.content as Array<{ type: string; text: string }>)[0].text;
+    assert.doesNotMatch(plainText, /Footnotes:/);
+
+    // Translator note with structured refs
+    const noteRes = await callMcpTool(server, "get_verse", {
+      reference: "Genesis 1:1",
+      translation: "bsb",
+      include_footnotes: true,
+    });
+    assert.equal(noteRes.isError, undefined);
+    assert.equal(noteRes.structuredContent, undefined);
+    const noteText = (noteRes.content as Array<{ type: string; text: string }>)[0].text;
+    assert.match(noteText, /Footnotes:/);
+    assert.match(
+      noteText,
+      /• Genesis 1:1 \[note\]: Or When God began to create; see John 1:1\. \(Refs: John 1:1 \[JHN 1:1\]\)/
+    );
+
+    // Greek critical apparatus note
+    const apparatusRes = await callMcpTool(server, "get_verse", {
+      reference: "Matthew 1:1",
+      translation: "sblgnt",
+      include_footnotes: true,
+    });
+    assert.equal(apparatusRes.isError, undefined);
+    const apparatusText = (apparatusRes.content as Array<{ type: string; text: string }>)[0].text;
+    assert.match(apparatusText, /Footnotes:/);
+    assert.match(apparatusText, /• Matthew 1:1 \[apparatus\]: WH Treg NIV \] RP adds τῆς/);
+
+    // Edition/verse with no footnotes omits Footnotes section even when requested
+    const emptyRes = await callMcpTool(server, "get_verse", {
+      reference: "Genesis 1:2",
+      translation: "msb",
+      include_footnotes: true,
+    });
+    assert.equal(emptyRes.isError, undefined);
+    const emptyText = (emptyRes.content as Array<{ type: string; text: string }>)[0].text;
+    assert.doesNotMatch(emptyText, /Footnotes:/);
+  });
+
+  it("get_chapter supports include_footnotes (note and apparatus) and omits Footnotes when false or empty", async () => {
+    const { fetchApi, requestedPaths } = createRouteMockFetchApi((path) => {
+      if (path === "/chapters/Genesis/1?translation=bsb&footnotes=1") {
+        return {
+          book: { id: "GEN", name: "Genesis", testament: "OT" as const },
+          chapter: 1,
+          translation: { id: "bsb", name: "Berean Standard Bible", language: "en" },
+          verses: [
+            {
+              verse: 1,
+              text: "In the beginning God created the heavens and the earth.",
+              footnotes: BSB_NOTE_FOOTNOTES,
+            },
+            {
+              verse: 2,
+              text: "Now the earth was formless and void.",
+              footnotes: SBLGNT_APPARATUS_FOOTNOTES,
+            },
+          ],
+          verse_count: 2,
+          navigation: {
+            previous: null,
+            next: { book: "Genesis", chapter: 2, testament: "OT" as const },
+          },
+        };
+      }
+      if (path === "/chapters/Genesis/1?translation=bsb") {
+        return {
+          book: { id: "GEN", name: "Genesis", testament: "OT" as const },
+          chapter: 1,
+          translation: { id: "bsb", name: "Berean Standard Bible", language: "en" },
+          verses: [
+            {
+              verse: 1,
+              text: "In the beginning God created the heavens and the earth.",
+            },
+          ],
+          verse_count: 1,
+          navigation: {
+            previous: null,
+            next: { book: "Genesis", chapter: 2, testament: "OT" as const },
+          },
+        };
+      }
+      return "NOT_FOUND";
+    });
+    const server = createServer(fetchApi);
+
+    const plain = await callMcpTool(server, "get_chapter", {
+      book: "Genesis",
+      chapter: 1,
+      translation: "bsb",
+      include_footnotes: false,
+    });
+    assert.equal(plain.isError, undefined);
+    assert.equal(plain.structuredContent, undefined);
+    assert.equal(requestedPaths[0], "/chapters/Genesis/1?translation=bsb");
+    assert.doesNotMatch(
+      (plain.content as Array<{ type: string; text: string }>)[0].text,
+      /Footnotes:/
+    );
+
+    const withFn = await callMcpTool(server, "get_chapter", {
+      book: "Genesis",
+      chapter: 1,
+      translation: "bsb",
+      include_footnotes: true,
+    });
+    assert.equal(withFn.isError, undefined);
+    assert.equal(withFn.structuredContent, undefined);
+    const text = (withFn.content as Array<{ type: string; text: string }>)[0].text;
+    assert.match(text, /Footnotes:/);
+    assert.match(
+      text,
+      /• v\.1 \[note\]: Or When God began to create; see John 1:1\. \(Refs: John 1:1 \[JHN 1:1\]\)/
+    );
+    assert.match(text, /• v\.2 \[apparatus\]: WH Treg NIV \] RP adds τῆς/);
+  });
+
+  it("get_verse and get_chapter format BSB aligned English words (original, translit, strong, morph, parts) without duplicating structuredContent", async () => {
+    const { fetchApi, requestedPaths } = createRouteMockFetchApi((path) => {
+      if (path === "/verses/Genesis%201%3A1?translation=bsb&words=1") {
+        return {
+          reference: "Genesis 1:1",
+          translation: { id: "bsb", name: "Berean Standard Bible", language: "en" },
+          verses: [
+            {
+              book: "GEN",
+              book_name: "Genesis",
+              chapter: 1,
+              verse: 1,
+              text: "In the beginning God created the heavens and the earth.",
+              words: BSB_ALIGNED_WORDS,
+            },
+          ],
+          text: "In the beginning God created the heavens and the earth.",
+          lexicon: {
+            H7225: {
+              strong: "H7225",
+              lemma: "רֵאשִׁית",
+              language: "he",
+              transliteration: "reshit",
+              gloss: "beginning, first",
+            },
+          },
+          attribution: [{ name: "Berean Standard Bible Translation Tables" }],
+        };
+      }
+      if (path === "/chapters/Genesis/1?translation=bsb&words=1&footnotes=1") {
+        return {
+          book: { id: "GEN", name: "Genesis", testament: "OT" as const },
+          chapter: 1,
+          translation: { id: "bsb", name: "Berean Standard Bible", language: "en" },
+          verses: [
+            {
+              verse: 1,
+              text: "In the beginning God created the heavens and the earth.",
+              words: BSB_ALIGNED_WORDS,
+              footnotes: BSB_NOTE_FOOTNOTES,
+            },
+          ],
+          verse_count: 1,
+          lexicon: {
+            H7225: {
+              strong: "H7225",
+              lemma: "רֵאשִׁית",
+              language: "he",
+              transliteration: "reshit",
+              gloss: "beginning, first",
+            },
+          },
+          attribution: [{ name: "Berean Standard Bible Translation Tables" }],
+          navigation: {
+            previous: null,
+            next: { book: "Genesis", chapter: 2, testament: "OT" as const },
+          },
+        };
+      }
+      return "NOT_FOUND";
+    });
+    const server = createServer(fetchApi);
+
+    const verseRes = await callMcpTool(server, "get_verse", {
+      reference: "Genesis 1:1",
+      translation: "bsb",
+      include_words: true,
+    });
+    assert.equal(verseRes.isError, undefined);
+    assert.equal(verseRes.structuredContent, undefined);
+    assert.equal(requestedPaths[0], "/verses/Genesis%201%3A1?translation=bsb&words=1");
+    const verseText = (verseRes.content as Array<{ type: string; text: string }>)[0].text;
+    assert.match(
+      verseText,
+      /Words: In the beginning → בְּרֵאשִׁ֖ית \(bə·rê·šîṯ, H7225, Prep-b \| N-fs\)/
+    );
+    assert.match(verseText, /God → אֱלֹהִ֑ים \(’ĕ·lō·hîm, H430, N-mp\)/);
+    assert.match(
+      verseText,
+      /shall not perish → ἀπόληται \(apolētai, G622, V-ASM-3S\) \{μὴ \(mē, G3361, Adv\) \+ ἀπόληται \(apolētai, G622, V-ASM-3S\)\}/
+    );
+    assert.match(verseText, /\| of silver/);
+    assert.match(verseText, /H7225 רֵאשִׁית \(reshit\) — beginning, first/);
+    assert.match(verseText, /Sources: Berean Standard Bible Translation Tables/);
+
+    const chapterRes = await callMcpTool(server, "get_chapter", {
+      book: "Genesis",
+      chapter: 1,
+      translation: "bsb",
+      include_words: true,
+      include_footnotes: true,
+    });
+    assert.equal(chapterRes.isError, undefined);
+    assert.equal(chapterRes.structuredContent, undefined);
+    const chapterText = (chapterRes.content as Array<{ type: string; text: string }>)[0].text;
+    assert.match(
+      chapterText,
+      /Words: In the beginning → בְּרֵאשִׁ֖ית \(bə·rê·šîṯ, H7225, Prep-b \| N-fs\)/
+    );
+    assert.match(chapterText, /Footnotes:/);
+    assert.match(chapterText, /• v\.1 \[note\]: Or When God began to create/);
+    assert.match(chapterText, /Lexicon entries:/);
+    assert.match(chapterText, /Sources: Berean Standard Bible Translation Tables/);
+  });
+
+  it("list_translations surfaces msb, brenton, lxx, has_footnotes, has_aligned_words, testaments, and versification", async () => {
+    const { fetchApi } = createRouteMockFetchApi((path) => {
+      if (path === "/translations") {
+        return [
+          {
+            id: "bsb",
+            name: "Berean Standard Bible",
+            language: "en",
+            license: "Public Domain",
+            description: "66-book modern English translation",
+            testaments: ["OT", "NT"],
+            versification: "english",
+            has_words: false,
+            has_aligned_words: true,
+            has_layout: true,
+            has_segments: true,
+            has_footnotes: true,
+            direction: "ltr",
+            script: "Latn",
+          },
+          {
+            id: "msb",
+            name: "Majority Standard Bible",
+            language: "en",
+            license: "Public Domain (CC0 1.0)",
+            description: "Berean OT + Majority Text NT",
+            testaments: ["OT", "NT"],
+            versification: "english",
+            has_words: false,
+            has_aligned_words: false,
+            has_layout: true,
+            has_segments: false,
+            has_footnotes: false,
+            direction: "ltr",
+            script: "Latn",
+          },
+          {
+            id: "brenton",
+            name: "Brenton’s Septuagint",
+            language: "en",
+            license: "Public Domain",
+            description: "English translation of the Greek Septuagint",
+            testaments: ["OT", "AP"],
+            versification: "lxx",
+            has_words: false,
+            has_aligned_words: false,
+            has_layout: true,
+            has_segments: false,
+            has_footnotes: true,
+            direction: "ltr",
+            script: "Latn",
+          },
+          {
+            id: "lxx",
+            name: "Septuagint (Greek)",
+            language: "grc",
+            license: "Public Domain",
+            description: "Polytonic Greek Old Testament and Apocrypha",
+            testaments: ["OT", "AP"],
+            versification: "lxx",
+            has_words: false,
+            has_aligned_words: false,
+            has_layout: true,
+            has_segments: false,
+            has_footnotes: false,
+            direction: "ltr",
+            script: "Grek",
+          },
+          {
+            id: "wlc",
+            name: "Westminster Leningrad Codex",
+            language: "he",
+            license: "Public Domain",
+            description: "Hebrew Old Testament",
+            testaments: ["OT"],
+            versification: "wlc",
+            has_words: true,
+            has_aligned_words: false,
+            has_layout: true,
+            has_segments: false,
+            has_footnotes: false,
+            direction: "rtl",
+            script: "Hebr",
+          },
+        ];
+      }
+      return "NOT_FOUND";
+    });
+
+    const res = await callMcpTool(createServer(fetchApi), "list_translations");
+    assert.equal(res.isError, undefined);
+    const text = (res.content as Array<{ type: string; text: string }>)[0].text;
+    assert.match(text, /• BSB - Berean Standard Bible/);
+    assert.match(text, /Features: aligned-words \(English-to-original\), footnotes, red-letter/);
+    assert.match(text, /• MSB - Majority Standard Bible/);
+    assert.match(text, /• BRENTON - Brenton’s Septuagint/);
+    assert.match(text, /Testaments: OT,AP \| Versification: lxx/);
+    assert.match(text, /• LXX - Septuagint \(Greek\)/);
+    assert.match(text, /Language: grc \| Testaments: OT,AP \| Versification: lxx/);
+    assert.match(text, /Features: word-study \(original\)/);
+
+    const structured = res.structuredContent as {
+      translations?: Array<Record<string, unknown>>;
+    };
+    const bsb = structured.translations?.find((t) => t.id === "bsb");
+    const msb = structured.translations?.find((t) => t.id === "msb");
+    const brenton = structured.translations?.find((t) => t.id === "brenton");
+    const lxx = structured.translations?.find((t) => t.id === "lxx");
+    assert.equal(bsb?.has_aligned_words, true);
+    assert.equal(bsb?.has_footnotes, true);
+    assert.deepEqual(bsb?.testaments, ["OT", "NT"]);
+    assert.equal(msb?.has_aligned_words, false);
+    assert.equal(msb?.has_footnotes, false);
+    assert.equal(brenton?.has_footnotes, true);
+    assert.equal(brenton?.versification, "lxx");
+    assert.deepEqual(brenton?.testaments, ["OT", "AP"]);
+    assert.equal(lxx?.script, "Grek");
+    assert.equal(lxx?.direction, "ltr");
+    assert.equal(lxx?.versification, "lxx");
+    assert.deepEqual(lxx?.testaments, ["OT", "AP"]);
+  });
+
+  it("compare_translations compares ['bsb', 'msb'] and ['bsb', 'brenton', 'lxx'] cleanly", async () => {
+    const { fetchApi, requestedPaths } = createRouteMockFetchApi((path) => {
+      if (path === "/verses/John%203%3A16?translations=bsb,msb") {
+        return {
+          reference: "John 3:16",
+          translations: [
+            {
+              id: "bsb",
+              name: "Berean Standard Bible",
+              language: "en",
+              direction: "ltr",
+              script: "Latn",
+              versification: "english",
+              available: true,
+              verses: [],
+              text: "For God so loved the world that He gave His one and only Son...",
+            },
+            {
+              id: "msb",
+              name: "Majority Standard Bible",
+              language: "en",
+              direction: "ltr",
+              script: "Latn",
+              versification: "english",
+              available: true,
+              verses: [],
+              text: "For God so loved the world that He gave His only begotten Son...",
+            },
+          ],
+        };
+      }
+      if (path === "/verses/Isaiah%207%3A14?translations=bsb,brenton,lxx") {
+        return {
+          reference: "Isaiah 7:14",
+          translations: [
+            {
+              id: "bsb",
+              name: "Berean Standard Bible",
+              language: "en",
+              direction: "ltr",
+              script: "Latn",
+              versification: "english",
+              available: true,
+              verses: [],
+              text: "Therefore the Lord Himself will give you a sign: Behold, the virgin will be with child...",
+            },
+            {
+              id: "brenton",
+              name: "Brenton’s Septuagint",
+              language: "en",
+              direction: "ltr",
+              script: "Latn",
+              versification: "lxx",
+              available: true,
+              verses: [],
+              text: "Therefore the Lord himself shall give you a sign; behold, a virgin shall conceive in the womb...",
+            },
+            {
+              id: "lxx",
+              name: "Septuagint (Greek)",
+              language: "grc",
+              direction: "ltr",
+              script: "Grek",
+              versification: "lxx",
+              available: true,
+              verses: [],
+              text: "διὰ τοῦτο δώσει Κύριος αὐτὸς ὑμῖν σημεῖον· ἰδοὺ ἡ παρθένος ἐν γαστρὶ ἕξει...",
+            },
+          ],
+        };
+      }
+      return "NOT_FOUND";
+    });
+    const server = createServer(fetchApi);
+
+    const ntCmp = await callMcpTool(server, "compare_translations", {
+      reference: "John 3:16",
+      translations: ["bsb", "msb"],
+    });
+    assert.equal(ntCmp.isError, undefined);
+    const ntText = (ntCmp.content as Array<{ type: string; text: string }>)[0].text;
+    assert.match(ntText, /BSB \(Berean Standard Bible\)/);
+    assert.match(ntText, /MSB \(Majority Standard Bible\)/);
+
+    const lxxCmp = await callMcpTool(server, "compare_translations", {
+      reference: "Isaiah 7:14",
+      translations: ["bsb", "brenton", "lxx"],
+    });
+    assert.equal(lxxCmp.isError, undefined);
+    const lxxText = (lxxCmp.content as Array<{ type: string; text: string }>)[0].text;
+    assert.match(lxxText, /BSB \(Berean Standard Bible\)/);
+    assert.match(lxxText, /BRENTON \(Brenton’s Septuagint\)/);
+    assert.match(lxxText, /LXX \(Septuagint \(Greek\)\)/);
+    assert.match(lxxText, /ἰδοὺ ἡ παρθένος/);
+    assert.deepEqual(requestedPaths, [
+      "/verses/John%203%3A16?translations=bsb,msb",
+      "/verses/Isaiah%207%3A14?translations=bsb,brenton,lxx",
+    ]);
+  });
+
+  it("supports OT,AP filtering in search_bible and list_books, and serves lxx/brenton cleanly in read_bible", async () => {
+    const { fetchApi, requestedPaths } = createRouteMockFetchApi((path) => {
+      if (path.startsWith("/search?")) {
+        return {
+          query: "κυριος",
+          translation: "lxx",
+          total: 1,
+          results: [
+            {
+              reference: "Wisdom 1:1",
+              book: "WIS",
+              book_name: "Wisdom of Solomon",
+              chapter: 1,
+              verse: 1,
+              text: "Ἀγαπήσατε δικαιοσύνην",
+            },
+          ],
+        };
+      }
+      if (path === "/books") {
+        return [
+          { id: "GEN", name: "Genesis", testament: "OT", chapters: 50, aliases: ["Gen"] },
+          { id: "JHN", name: "John", testament: "NT", chapters: 21, aliases: ["Jn"] },
+          { id: "WIS", name: "Wisdom of Solomon", testament: "AP", chapters: 19, aliases: ["Wis"] },
+        ];
+      }
+      if (path.startsWith("/chapters/PS2/1?") && path.includes("translation=lxx")) {
+        return {
+          book: { id: "PS2", name: "Psalm 151", testament: "AP" as const },
+          chapter: 1,
+          translation: { id: "lxx", name: "Septuagint (Greek)", language: "grc" },
+          verses: [{ verse: 1, text: "Μικρὸς ἤμην ἐν τοῖς ἀδελφοῖς μου" }],
+          verse_count: 1,
+          navigation: {
+            previous: { book: "Prayer of Manasseh", chapter: 1, testament: "AP" as const },
+            next: null,
+          },
+        };
+      }
+      return "NOT_FOUND";
+    });
+    const server = createServer(fetchApi);
+
+    const searchRes = await callMcpTool(server, "search_bible", {
+      query: "κυριος",
+      translation: "lxx",
+      testament: "ot, ap",
+    });
+    assert.equal(searchRes.isError, undefined);
+    assert.ok(requestedPaths.some((p) => p.includes("testament=OT%2CAP") && p.includes("translation=lxx")));
+
+    const booksRes = await callMcpTool(server, "list_books", { testament: "OT,AP" });
+    assert.equal(booksRes.isError, undefined);
+    const booksText = (booksRes.content as Array<{ type: string; text: string }>)[0].text;
+    assert.match(booksText, /OLD TESTAMENT/);
+    assert.match(booksText, /APOCRYPHA/);
+    assert.doesNotMatch(booksText, /NEW TESTAMENT/);
+    const structuredBooks = booksRes.structuredContent as {
+      books: Array<{ id: string; testament: string }>;
+    };
+    assert.deepEqual(
+      structuredBooks.books.map((b) => b.id),
+      ["GEN", "WIS"]
+    );
+
+    const readerRes = await callMcpTool(server, "read_bible", {
+      reference: "PS2 1",
+      translation: "lxx",
+    });
+    assert.equal(readerRes.isError, undefined);
+    const structuredReader = readerRes.structuredContent as {
+      direction: string;
+      script: string;
+      language: string;
+      viewType: string;
+    };
+    assert.equal(structuredReader.viewType, "chapter");
+    assert.equal(structuredReader.direction, "ltr");
+    assert.equal(structuredReader.script, "Grek");
+    assert.equal(structuredReader.language, "grc");
   });
 });

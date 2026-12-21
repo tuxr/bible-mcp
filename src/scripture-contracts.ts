@@ -6,7 +6,7 @@
  * Do not add runtime imports or environment-specific dependencies to this file.
  */
 
-export const SCRIPTURE_CONTRACTS_VERSION = "2026-12-20.1";
+export const SCRIPTURE_CONTRACTS_VERSION = "2026-12-21.3";
 
 // ---------------------------------------------------------------------------
 // Shared Pagination, Batching & Validation Constants
@@ -221,7 +221,10 @@ export function languageDirection(language: string | null | undefined): TextDire
 // ---------------------------------------------------------------------------
 
 export type Testament = "OT" | "NT" | "AP";
+/** Reference coordinate versification supported by cross-reference mapping endpoints. */
 export type RefVersification = "english" | "wlc";
+/** Stored edition versification reported on `/v1/translations` and compare metadata. */
+export type EditionVersification = "english" | "wlc" | "lxx";
 export type ConcordanceSource = "wlc" | "sblgnt" | "tcgnt";
 export type Speaker = "jesus" | "narrator";
 
@@ -251,16 +254,58 @@ export type LayoutItem =
 
 export interface WordPart {
   surface: string;
+  /** Original-language pointed Hebrew/Aramaic or accented Greek surface form (aligned translations like BSB). */
+  original?: string;
+  /** Transliteration of the original-language form (aligned translations like BSB). */
+  translit?: string;
   lemma?: string;
   strong?: string;
   morph?: string;
   gloss?: string;
 }
 
-/** One entry per whitespace token of the verse text, in reading order. */
+/**
+ * One tagged word (original-language editions: one entry per whitespace token) or aligned
+ * word/phrase span (aligned translations like BSB), in reading order.
+ */
 export interface VerseWord extends WordPart {
-  /** Present when one whitespace token holds several tagged words (Hebrew prefixes, "λόγος—καὶ"). */
+  /**
+   * 0-based inclusive UTF-16 code-unit start offset into `verse.text` (present on aligned
+   * translations like BSB such that `verse.text.slice(start, end) === surface`).
+   */
+  start?: number;
+  /**
+   * 0-based exclusive UTF-16 code-unit end offset into `verse.text` (present on aligned
+   * translations like BSB; strictly non-overlapping monotonic `prev.end <= next.start`).
+   */
+  end?: number;
+  /** Present when one token or phrase holds several tagged original words (Hebrew prefixes, dashed Greek, BSB multi-word alignments). */
   parts?: WordPart[];
+}
+
+export type FootnoteKind = "note" | "apparatus";
+
+export interface FootnoteRef {
+  /** Human-readable reference label as printed in the footnote (e.g. `"Genesis 5:32"`). */
+  label: string;
+  /** Canonical USFM-style target reference (e.g. `"GEN 5:32"`, `"LUK 3:35-36"`). */
+  target: string;
+}
+
+export interface VerseFootnote {
+  /** 0-based order of this footnote within the verse. */
+  index: number;
+  /** Whether this entry is a translator/explanatory note (`"note"`) or a critical textual apparatus note (`"apparatus"`). */
+  kind: FootnoteKind;
+  /**
+   * 0-based UTF-16 character offset into `verse.text` where the footnote marker stood.
+   * Omitted for footnotes attached to a verse's Psalm superscription rather than `verse.text`.
+   */
+  offset?: number;
+  /** Clean plain display text of the footnote (leading chapter:verse reference stripped). */
+  text: string;
+  /** Optional structured Scripture references parsed from `\ref` / `<ref>` markup inside the footnote. */
+  refs?: FootnoteRef[];
 }
 
 export interface LexiconEntry {
@@ -292,6 +337,8 @@ export interface VerseResponse {
   words?: VerseWord[];
   /** Present with `layout=1` on a verse that opens a block or carries a heading or title. */
   layout?: LayoutItem[];
+  /** Present with `footnotes=1` on a verse that carries translator or textual footnotes. */
+  footnotes?: VerseFootnote[];
 }
 
 export interface ChapterVerseResponse {
@@ -301,6 +348,8 @@ export interface ChapterVerseResponse {
   words?: VerseWord[];
   /** Present with `layout=1` on a verse that opens a block or carries a heading or title. */
   layout?: LayoutItem[];
+  /** Present with `footnotes=1` on a verse that carries translator or textual footnotes. */
+  footnotes?: VerseFootnote[];
 }
 
 export interface VersesApiResponse {
@@ -443,8 +492,11 @@ export interface TranslationApiResponse {
   testaments: string[];
   versification: string;
   has_words: boolean;
+  /** True when the edition carries aligned English-to-original phrase/word spans with `start`/`end` offsets (e.g. BSB). */
+  has_aligned_words?: boolean;
   has_layout: boolean;
   has_segments: boolean;
+  has_footnotes: boolean;
   direction: TextDirection;
   script: string;
   attribution?: Attribution[];

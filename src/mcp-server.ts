@@ -34,8 +34,10 @@ import {
   type LexiconEntry,
   type TextDirection,
   type TranslationApiResponse,
+  type VerseFootnote,
   type VerseSegment,
   type VerseWord,
+  type WordPart,
 } from "./scripture-contracts.ts";
 import {
   readerStructuredContent,
@@ -79,6 +81,7 @@ interface Verse {
   text: string;
   segments?: VerseSegment[];
   words?: VerseWord[];
+  footnotes?: VerseFootnote[];
   reference?: string;
 }
 
@@ -87,6 +90,8 @@ interface VerseResponse {
   translation: Translation;
   verses: Verse[];
   text: string;
+  lexicon?: Record<string, LexiconEntry>;
+  attribution?: AttributionEntry[];
 }
 
 interface SearchResponse {
@@ -116,7 +121,7 @@ interface ChapterResponse {
   book: { id: string; name: string; testament: "OT" | "NT" | "AP" };
   chapter: number;
   translation: Translation;
-  verses: Array<Pick<Verse, "verse" | "text" | "segments" | "words">>;
+  verses: Array<Pick<Verse, "verse" | "text" | "segments" | "words" | "footnotes">>;
   verse_count: number;
   lexicon?: Record<string, LexiconEntry>;
   attribution?: AttributionEntry[];
@@ -134,7 +139,7 @@ export const SERVER_VERSION = "2.2.0";
 export const BIBLE_READER_RESOURCE_URI = "ui://bible/reader.html";
 
 export const TRANSLATION_DESCRIPTION =
-  "Translation ID: 'web' (World English Bible, default), 'kjv' (King James Version), 'bsb' (Berean Standard Bible, 66-book canon), 'wlc' (Westminster Leningrad Codex — Hebrew Old Testament only; NT references return no results), 'tcgnt' (Text-Critical Greek NT — NT only), 'sblgnt' (SBL Greek NT — NT only), or any available translation from list_translations";
+  "Translation ID: 'web' (World English Bible, default; OT/NT/AP), 'kjv' (King James Version; OT/NT/AP), 'bsb' (Berean Standard Bible, 66-book canon; aligned English-to-original words & footnotes), 'msb' (Majority Standard Bible, 66-book canon; Byzantine/Majority Text NT), 'brenton' (Brenton's English Septuagint; OT/AP only, LXX versification), 'wlc' (Westminster Leningrad Codex — Hebrew Old Testament only; NT references return no results), 'lxx' (Greek Septuagint; OT/AP only, LXX versification), 'tcgnt' (Text-Critical Greek NT — NT only), 'sblgnt' (SBL Greek NT — NT only), or any available translation from list_translations";
 
 const TESTAMENT_LABELS: Record<string, string> = {
   OT: "Old Testament",
@@ -190,18 +195,34 @@ const testamentFilterSchema = z
 const searchTestamentSchema = z
   .preprocess(
     (val) => (typeof val === "string" ? val.replace(/\s+/g, "").toUpperCase() : val),
-    z.enum(["OT", "NT", "AP", "OT,NT"]).optional()
+    z.enum(["OT", "NT", "AP", "OT,NT", "OT,AP"]).optional()
   )
   .describe(
-    "Filter by testament: OT (Old), NT (New), AP (Apocrypha), or OT,NT (66-book canon excluding Apocrypha)"
+    "Filter by testament: OT (Old), NT (New), AP (Apocrypha), OT,NT (66-book canon excluding Apocrypha), or OT,AP (Old Testament and Apocrypha, e.g. Septuagint/Brenton/LXX)"
   );
 
 const listBooksTestamentSchema = z
   .preprocess(
-    (val) => (typeof val === "string" ? val.trim().toUpperCase() : val),
-    z.enum(["OT", "NT", "AP", "ALL"]).optional()
+    (val) => (typeof val === "string" ? val.replace(/\s+/g, "").toUpperCase() : val),
+    z.enum(["OT", "NT", "AP", "OT,NT", "OT,AP", "ALL"]).optional()
   )
-  .describe("Filter: OT (Old Testament), NT (New Testament), AP (Apocrypha), all (default)");
+  .describe(
+    "Filter: OT (Old Testament), NT (New Testament), AP (Apocrypha), OT,NT (66-book canon), OT,AP (Septuagint / Brenton / LXX canon), or all (default)"
+  );
+
+const includeWordsSchema = z
+  .boolean()
+  .optional()
+  .describe(
+    "Include per-word Strong's numbers, original/lemma forms, morphology, glosses, and lexicon definitions for tagged editions: aligned English-to-original word study on 'bsb', or original-language tagging on 'wlc', 'tcgnt', and 'sblgnt' (default: false)"
+  );
+
+const includeFootnotesSchema = z
+  .boolean()
+  .optional()
+  .describe(
+    "Include translator notes and textual apparatus footnotes when available for the edition (e.g., 'bsb', 'web', 'kjv', 'brenton', 'tcgnt', 'sblgnt'; default: false)"
+  );
 
 const refVersificationSchema = z
   .preprocess(
@@ -249,6 +270,8 @@ const GET_VERSE_SCHEMA = {
       "Bible reference (e.g., 'John 3:16', 'Psalm 23', 'Romans 8:28-39', 'Romans 14:14, 22-23')"
     ),
   translation: translationSchema,
+  include_words: includeWordsSchema,
+  include_footnotes: includeFootnotesSchema,
 };
 
 const GET_CHAPTER_SCHEMA = {
@@ -258,12 +281,8 @@ const GET_CHAPTER_SCHEMA = {
     .describe("Book name, abbreviation, or ID (e.g., 'Genesis', 'Gen', 'GEN')"),
   chapter: z.number().int().positive().describe("Chapter number (1-indexed integer)"),
   translation: translationSchema,
-  include_words: z
-    .boolean()
-    .optional()
-    .describe(
-      "Include per-word Strong's numbers, lemmas, morphology, glosses, and lexicon definitions for tagged original-language editions (wlc, tcgnt, sblgnt)"
-    ),
+  include_words: includeWordsSchema,
+  include_footnotes: includeFootnotesSchema,
 };
 
 const COMPARE_TRANSLATIONS_SCHEMA = {
@@ -352,7 +371,7 @@ const occurrencesTranslationSchema = z
     z.string().optional()
   )
   .describe(
-    "Display translation ID for verse text (default: 'bsb' — Berean Standard Bible). Accepts 'bsb', 'web', 'kjv', 'wlc', 'tcgnt', 'sblgnt', or any available translation from list_translations"
+    "Display translation ID for verse text (default: 'bsb' — Berean Standard Bible). Accepts 'bsb', 'msb', 'web', 'kjv', 'brenton', 'wlc', 'lxx', 'tcgnt', 'sblgnt', or any available translation from list_translations"
   );
 
 const lexiconSourceSchema = z
@@ -456,12 +475,12 @@ const SINGLE_CHAPTER_BOOK_KEYS = new Set([
   ...Array.from(SINGLE_CHAPTER_BOOK_IDS, (id) => id.toLowerCase()),
   "obadiah", "obad", "ob",
   "philemon", "phlm", "philem", "pm",
-  "2john", "2jo", "2jhn", "iijohn", "iijn",
-  "3john", "3jo", "3jhn", "iiijohn", "iiijn",
+  "2john", "2jo", "2jhn", "iijohn", "iijn", "2ndjohn", "secondjohn",
+  "3john", "3jo", "3jhn", "iiijohn", "iiijn", "3rdjohn", "thirdjohn",
   "jude", "jd",
   "prayerofmanasseh", "manasseh", "prman",
-  "letterofjeremiah", "epjer",
-  "prayerofazariah",
+  "letterofjeremiah", "ltrjer", "epistleofjeremiah", "epjer",
+  "prayerofazariah", "prazar", "songofthreeyouths", "songofthree", "songofthethreeholychildren",
   "susanna",
   "belandthedragon",
   "psalm151", "psalms151", "ps151", "addps",
@@ -646,21 +665,92 @@ function formatLexiconEntry(entry: LexiconEntry): string {
   return lines.join("\n");
 }
 
+function formatAlignedWordPart(part: WordPart): string {
+  const form = part.original ?? part.surface;
+  const meta = [part.translit, part.lemma, part.strong, part.morph]
+    .filter(Boolean)
+    .join(", ");
+  const gloss = part.gloss ? ` "${part.gloss}"` : "";
+  return `${form}${meta ? ` (${meta})` : ""}${gloss}`;
+}
+
 function formatWordStudyLine(word: VerseWord): string {
-  const meta = [word.lemma, word.strong, word.morph].filter(Boolean).join(", ");
+  if (word.original) {
+    const meta = [word.translit, word.lemma, word.strong, word.morph]
+      .filter(Boolean)
+      .join(", ");
+    const gloss = word.gloss ? ` "${word.gloss}"` : "";
+    const base = meta
+      ? `${word.surface} → ${word.original} (${meta})${gloss}`
+      : `${word.surface} → ${word.original}${gloss}`;
+    if (word.parts && word.parts.length > 0) {
+      const parts = word.parts.map(formatAlignedWordPart).join(" + ");
+      return `${base} {${parts}}`;
+    }
+    return base;
+  }
+
+  const meta = [word.lemma, word.translit, word.strong, word.morph]
+    .filter(Boolean)
+    .join(", ");
   const gloss = word.gloss ? ` "${word.gloss}"` : "";
   const base = meta ? `${word.surface} [${meta}]${gloss}` : `${word.surface}${gloss}`;
   if (word.parts && word.parts.length > 0) {
-    const parts = word.parts
-      .map((p) => {
-        const pMeta = [p.strong, p.morph].filter(Boolean).join(",");
-        const pGloss = p.gloss ? ` "${p.gloss}"` : "";
-        return `${p.surface}${pMeta ? `(${pMeta})` : ""}${pGloss}`;
-      })
-      .join(" + ");
+    const hasAlignedParts = word.parts.some((p) => Boolean(p.original || p.translit));
+    const parts = hasAlignedParts
+      ? word.parts.map(formatAlignedWordPart).join(" + ")
+      : word.parts
+          .map((p) => {
+            const pMeta = [p.strong, p.morph].filter(Boolean).join(",");
+            const pGloss = p.gloss ? ` "${p.gloss}"` : "";
+            return `${p.surface}${pMeta ? `(${pMeta})` : ""}${pGloss}`;
+          })
+          .join(" + ");
     return `${base} {${parts}}`;
   }
   return base;
+}
+
+function formatFootnoteRef(ref: { label: string; target: string }): string {
+  const label = ref.label.trim();
+  const target = ref.target.trim();
+  if (!target || label.toUpperCase() === target.toUpperCase()) {
+    return label || target;
+  }
+  return label ? `${label} [${target}]` : target;
+}
+
+function formatFootnotesSection(
+  verses: Array<{ refLabel: string; footnotes?: VerseFootnote[] }>
+): string[] {
+  const items: string[] = [];
+  for (const v of verses) {
+    if (!v.footnotes || v.footnotes.length === 0) continue;
+    const sorted = [...v.footnotes].sort((a, b) => a.index - b.index);
+    for (const fn of sorted) {
+      const kindTag = fn.kind === "apparatus" ? "apparatus" : "note";
+      const refsList =
+        fn.refs && fn.refs.length > 0
+          ? fn.refs.map(formatFootnoteRef).filter(Boolean)
+          : [];
+      const refsSuffix = refsList.length > 0 ? ` (Refs: ${refsList.join("; ")})` : "";
+      items.push(`• ${v.refLabel} [${kindTag}]: ${fn.text}${refsSuffix}`);
+    }
+  }
+  if (items.length === 0) return [];
+  return ["Footnotes:", ...items];
+}
+
+function formatLexiconSummaryLines(lexicon: Record<string, LexiconEntry>): string[] {
+  const entries = Object.values(lexicon);
+  if (entries.length === 0) return [];
+  const lines = ["Lexicon entries:"];
+  for (const entry of entries) {
+    const gloss = entry.gloss ? ` — ${entry.gloss}` : "";
+    const translit = entry.transliteration ? ` (${entry.transliteration})` : "";
+    lines.push(`• ${entry.strong} ${entry.lemma}${translit}${gloss}`);
+  }
+  return lines;
 }
 
 function formatCrossReferences(
@@ -751,7 +841,7 @@ export function createServer(fetchApi: FetchApi) {
       description: `Find vote-ranked related passages with verse previews for one Bible verse.
 
 - Supports pagination via \`limit\` (1–25, default 10) and \`offset\` (0–100, default 0).
-- When \`translation\` is a single-testament edition (\`wlc\`, \`sblgnt\`, or \`tcgnt\`), cross-testament previews automatically fall back to \`bsb\` and display \`[BSB]\`.
+- When \`translation\` is a single-testament or OT/AP edition (\`wlc\`, \`sblgnt\`, \`tcgnt\`, \`brenton\`, or \`lxx\`), cross-testament previews automatically fall back to \`bsb\` and display \`[BSB]\`.
 - Input \`reference\` uses standard English versification by default (\`ref_versification: "english"\`); pass \`ref_versification: "wlc"\` when supplying a Hebrew Masoretic (WLC) reference such as \`Psalm 51:3\` or \`Joel 3:1\`.`,
       inputSchema: GET_CROSS_REFERENCES_SCHEMA,
       annotations: READ_ONLY_IDEMPOTENT_ANNOTATIONS,
@@ -771,9 +861,9 @@ export function createServer(fetchApi: FetchApi) {
     "get_verse",
     {
       title: "Get Bible Verse",
-      description: `Retrieve verse text by reference. Returns formatted text with reference and translation.
+      description: `Retrieve verse text by reference with optional word-study alignment/tagging (\`include_words: true\` on BSB, WLC, TCGNT, or SBLGNT) and optional translator/textual footnotes (\`include_footnotes: true\` on BSB, WEB, KJV, Brenton, TCGNT, or SBLGNT).
 
-Examples: "John 3:16", "Romans 8:28-39", "Psalm 23"
+Examples: "John 3:16", "Romans 8:28-39", "Psalm 23", ("Genesis 1:1", translation="bsb", include_words=true, include_footnotes=true)
 
 Supports comma-separated references with context inheritance:
 - "Romans 14:14, 22-23" (inherits book and chapter)
@@ -783,9 +873,11 @@ Supports comma-separated references with context inheritance:
       inputSchema: GET_VERSE_SCHEMA,
       annotations: READ_ONLY_IDEMPOTENT_ANNOTATIONS,
     },
-    async ({ reference, translation }) => {
+    async ({ reference, translation, include_words, include_footnotes }) => {
       const params = new URLSearchParams();
       if (translation) params.set("translation", translation);
+      if (include_words) params.set("words", "1");
+      if (include_footnotes) params.set("footnotes", "1");
 
       const query = params.toString();
       const path = `/verses/${encodeURIComponent(reference)}${query ? `?${query}` : ""}`;
@@ -795,14 +887,54 @@ Supports comma-separated references with context inheritance:
         return formatToolError(data, { reference });
       }
 
-      const output = [
+      const lines = [
         `📖 ${data.reference}`,
         `Translation: ${data.translation.name}`,
         "",
         data.text,
-      ].join("\n");
+      ];
 
-      return { content: [{ type: "text", text: output }] };
+      if (include_words) {
+        const versesWithWords = data.verses.filter((v) => v.words && v.words.length > 0);
+        if (versesWithWords.length === 1 && data.verses.length === 1) {
+          lines.push(
+            "",
+            `Words: ${versesWithWords[0].words!.map(formatWordStudyLine).join(" | ")}`
+          );
+        } else if (versesWithWords.length > 0) {
+          lines.push("", "Words:");
+          for (const v of versesWithWords) {
+            lines.push(
+              `• ${v.book_name} ${v.chapter}:${v.verse}: ${v.words!.map(formatWordStudyLine).join(" | ")}`
+            );
+          }
+        }
+      }
+
+      if (include_footnotes) {
+        const footnoteLines = formatFootnotesSection(
+          data.verses.map((v) => ({
+            refLabel: `${v.book_name} ${v.chapter}:${v.verse}`,
+            footnotes: v.footnotes,
+          }))
+        );
+        if (footnoteLines.length > 0) {
+          lines.push("", ...footnoteLines);
+        }
+      }
+
+      if (include_words && data.lexicon) {
+        const lexiconLines = formatLexiconSummaryLines(data.lexicon);
+        if (lexiconLines.length > 0) {
+          lines.push("", ...lexiconLines);
+        }
+      }
+
+      if (include_words && data.attribution && data.attribution.length > 0) {
+        lines.push("", `Sources: ${data.attribution.map((a) => a.name).join("; ")}`);
+      }
+
+      return { content: [{ type: "text", text: lines.join("\n") }] };
     }
   );
 
@@ -813,16 +945,17 @@ Supports comma-separated references with context inheritance:
     "get_chapter",
     {
       title: "Get Bible Chapter",
-      description: `Get full chapter text with verse numbers, prev/next navigation hints, and optional word-study tagging (Strong's, lemmas, morphology, glosses) for original-language editions (wlc, tcgnt, sblgnt).
+      description: `Get full chapter text with verse numbers, prev/next navigation hints, optional word-study tagging/alignment (Strong's, original/lemma forms, morphology, glosses for BSB aligned English or WLC/TCGNT/SBLGNT original-language editions), and optional translator/textual footnotes.
 
-Examples: ("Genesis", 1), ("PSA", 23), ("JHN", 3, translation="sblgnt", include_words=true)`,
+Examples: ("Genesis", 1), ("PSA", 23), ("Genesis", 1, translation="bsb", include_words=true, include_footnotes=true), ("JHN", 3, translation="sblgnt", include_words=true)`,
       inputSchema: GET_CHAPTER_SCHEMA,
       annotations: READ_ONLY_IDEMPOTENT_ANNOTATIONS,
     },
-    async ({ book, chapter, translation, include_words }) => {
+    async ({ book, chapter, translation, include_words, include_footnotes }) => {
       const params = new URLSearchParams();
       if (translation) params.set("translation", translation);
       if (include_words) params.set("words", "1");
+      if (include_footnotes) params.set("footnotes", "1");
 
       const query = params.toString();
       const path = `/chapters/${encodeURIComponent(book)}/${chapter}${query ? `?${query}` : ""}`;
@@ -861,12 +994,22 @@ Examples: ("Genesis", 1), ("PSA", 23), ("JHN", 3, translation="sblgnt", include_
         ...verseLines,
       ];
 
-      if (include_words && data.lexicon && Object.keys(data.lexicon).length > 0) {
-        lines.push("", "Lexicon entries:");
-        for (const entry of Object.values(data.lexicon)) {
-          const gloss = entry.gloss ? ` — ${entry.gloss}` : "";
-          const translit = entry.transliteration ? ` (${entry.transliteration})` : "";
-          lines.push(`• ${entry.strong} ${entry.lemma}${translit}${gloss}`);
+      if (include_footnotes) {
+        const footnoteLines = formatFootnotesSection(
+          data.verses.map((v) => ({
+            refLabel: `v.${v.verse}`,
+            footnotes: v.footnotes,
+          }))
+        );
+        if (footnoteLines.length > 0) {
+          lines.push("", ...footnoteLines);
+        }
+      }
+
+      if (include_words && data.lexicon) {
+        const lexiconLines = formatLexiconSummaryLines(data.lexicon);
+        if (lexiconLines.length > 0) {
+          lines.push("", ...lexiconLines);
         }
       }
 
@@ -892,7 +1035,7 @@ Examples: ("Genesis", 1), ("PSA", 23), ("JHN", 3, translation="sblgnt", include_
       title: "Compare Bible Translations",
       description: `Compare the same Bible verse or passage across 2 to 6 translations in parallel in a single call.
 
-Examples: ("John 3:16", ["bsb", "web", "kjv", "sblgnt"]), ("Genesis 1:1", ["bsb", "kjv", "wlc"])`,
+Examples: ("John 3:16", ["bsb", "msb", "web", "sblgnt"]), ("Isaiah 7:14", ["bsb", "brenton", "lxx", "wlc"])`,
       inputSchema: COMPARE_TRANSLATIONS_SCHEMA,
       annotations: READ_ONLY_IDEMPOTENT_ANNOTATIONS,
     },
@@ -1053,9 +1196,9 @@ Examples: ("John 3:16", ["bsb", "web", "kjv", "sblgnt"]), ("Genesis 1:1", ["bsb"
     "search_bible",
     {
       title: "Search Bible",
-      description: `Full-text search across English, Hebrew (WLC), and Greek (TCGNT, SBLGNT) Scripture. Diacritics are folded automatically for Hebrew and Greek queries.
+      description: `Full-text search across English (WEB, KJV, BSB, MSB, Brenton), Hebrew (WLC), and Greek (LXX, TCGNT, SBLGNT) Scripture. Diacritics are folded automatically for Hebrew and Greek queries.
 
-Examples: "love", "faith" in Romans, "peace" in OT,NT, "אלהים" in wlc, "κοσμον" in sblgnt`,
+Examples: "love", "faith" in Romans, "peace" in OT,NT, "wisdom" in OT,AP (brenton), "אלהים" in wlc, "κοσμον" in sblgnt, "κυριος" in lxx`,
       inputSchema: SEARCH_BIBLE_SCHEMA,
       annotations: READ_ONLY_IDEMPOTENT_ANNOTATIONS,
     },
@@ -1281,20 +1424,32 @@ Examples: id="G25", id="G25" book="John", id="H7225" translation="web" source="w
     "list_books",
     {
       title: "List Bible Books",
-      description: "List all books of the Bible with chapter counts. Can filter by testament.",
+      description:
+        "List all books of the Bible with chapter counts. Filter by OT, NT, AP, OT,NT (66-book canon), OT,AP (Septuagint / Brenton / LXX canon), or all.",
       inputSchema: LIST_BOOKS_SCHEMA,
       annotations: READ_ONLY_IDEMPOTENT_ANNOTATIONS,
     },
     async ({ testament }) => {
-      const params = testament && testament !== "ALL" ? `?testament=${testament}` : "";
-      const data = await fetchApi<Book[]>(`/books${params}`);
+      const isMultiTestament = testament === "OT,NT" || testament === "OT,AP";
+      const params =
+        testament && testament !== "ALL" && !isMultiTestament
+          ? `?testament=${testament}`
+          : "";
+      const rawData = await fetchApi<Book[]>(`/books${params}`);
 
-      if (isError(data)) {
+      if (isError(rawData)) {
         return formatToolError(
-          data,
+          rawData,
           testament && testament !== "ALL" ? { testament } : undefined
         );
       }
+
+      const allowedTestaments = isMultiTestament
+        ? new Set(testament.split(","))
+        : null;
+      const data = allowedTestaments
+        ? rawData.filter((book) => allowedTestaments.has(book.testament))
+        : rawData;
 
       const grouped: Record<string, Book[]> = {};
       for (const book of data) {
@@ -1335,7 +1490,7 @@ Examples: id="G25", id="G25" book="John", id="H7225" translation="web" source="w
     {
       title: "List Bible Translations",
       description:
-        "List all available Bible translations (WEB, KJV, BSB, WLC Hebrew OT, TCGNT Greek NT, SBLGNT Greek NT).",
+        "List all available Bible translations with language, testaments, versification, and capabilities such as footnotes and word-study alignment (WEB, KJV, BSB, MSB, Brenton Septuagint, WLC Hebrew OT, LXX Greek Septuagint, TCGNT Greek NT, SBLGNT Greek NT).",
       inputSchema: {},
       annotations: READ_ONLY_IDEMPOTENT_ANNOTATIONS,
     },
@@ -1351,7 +1506,24 @@ Examples: id="G25", id="G25" book="John", id="H7225" translation="web" source="w
       for (const t of data) {
         lines.push(`• ${t.id.toUpperCase()} - ${t.name}`);
         lines.push(`  ${t.description ?? ""}`);
-        lines.push(`  Language: ${t.language} | License: ${t.license ?? ""}`);
+        const metaParts = [`Language: ${t.language}`];
+        if (t.testaments && t.testaments.length > 0) {
+          metaParts.push(`Testaments: ${t.testaments.join(",")}`);
+        }
+        if (t.versification) {
+          metaParts.push(`Versification: ${t.versification}`);
+        }
+        metaParts.push(`License: ${t.license ?? ""}`);
+        lines.push(`  ${metaParts.join(" | ")}`);
+
+        const features: string[] = [];
+        if (t.has_words) features.push("word-study (original)");
+        if (t.has_aligned_words) features.push("aligned-words (English-to-original)");
+        if (t.has_footnotes) features.push("footnotes");
+        if (t.has_segments) features.push("red-letter");
+        if (features.length > 0) {
+          lines.push(`  Features: ${features.join(", ")}`);
+        }
         lines.push("");
       }
 
@@ -1372,8 +1544,10 @@ Examples: id="G25", id="G25" book="John", id="H7225" translation="web" source="w
           ...(t.testaments !== undefined ? { testaments: t.testaments } : {}),
           ...(t.versification !== undefined ? { versification: t.versification } : {}),
           ...(t.has_words !== undefined ? { has_words: t.has_words } : {}),
+          ...(t.has_aligned_words !== undefined ? { has_aligned_words: t.has_aligned_words } : {}),
           ...(t.has_layout !== undefined ? { has_layout: t.has_layout } : {}),
           ...(t.has_segments !== undefined ? { has_segments: t.has_segments } : {}),
+          ...(t.has_footnotes !== undefined ? { has_footnotes: t.has_footnotes } : {}),
         };
       });
 

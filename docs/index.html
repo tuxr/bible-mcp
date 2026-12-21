@@ -509,9 +509,9 @@
         <div class="tool-header">
           <span class="tool-name">get_verse</span>
         </div>
-        <p class="tool-desc">Retrieve verse text for context gathering and analysis.</p>
+        <p class="tool-desc">Retrieve verse text with optional BSB aligned word study, original-language tagging (<code>include_words=true</code>), and translator or apparatus footnotes (<code>include_footnotes=true</code>).</p>
         <div class="tool-examples">
-          Examples: <code>John 3:16</code>, <code>Psalm 23</code>, <code>Romans 8:28-39</code>, <code>Genesis 1:1-2:3</code>
+          Examples: <code>John 3:16</code>, <code>Psalm 23</code>, <code>Genesis 1:1 (bsb, include_words=true, include_footnotes=true)</code>
         </div>
       </div>
 
@@ -519,9 +519,9 @@
         <div class="tool-header">
           <span class="tool-name">get_chapter</span>
         </div>
-        <p class="tool-desc">Get a full chapter with prev/next navigation hints and optional word-study tagging (Strong's, lemmas, morphology, glosses) for WLC, TCGNT, and SBLGNT.</p>
+        <p class="tool-desc">Get a full chapter with prev/next navigation hints, optional word-study alignment/tagging (BSB, WLC, TCGNT, SBLGNT), and optional footnotes.</p>
         <div class="tool-examples">
-          Examples: <code>Genesis 1</code>, <code>Psalm 23</code>, <code>John 3 (sblgnt, include_words=true)</code>
+          Examples: <code>Genesis 1</code>, <code>Psalm 23</code>, <code>John 3 (sblgnt, include_words=true, include_footnotes=true)</code>
         </div>
       </div>
 
@@ -539,9 +539,9 @@
         <div class="tool-header">
           <span class="tool-name">search_bible</span>
         </div>
-        <p class="tool-desc">Search one English, Hebrew or Greek edition. Hebrew and Greek searches ignore diacritics. Filter by book or testament (<code>OT</code>, <code>NT</code>, <code>AP</code>, <code>OT,NT</code>).</p>
+        <p class="tool-desc">Search one English, Hebrew or Greek edition (including LXX). Hebrew and Greek searches ignore diacritics. Filter by book or testament (<code>OT</code>, <code>NT</code>, <code>AP</code>, <code>OT,NT</code>, <code>OT,AP</code>).</p>
         <div class="tool-examples">
-          Examples: Search for <code>love</code>, <code>faith</code> in Romans, <code>κοσμον</code> in SBLGNT, <code>אלהים</code> in WLC
+          Examples: Search for <code>love</code>, <code>faith</code> in Romans, <code>κοσμον</code> in SBLGNT, <code>κυριος</code> in LXX, <code>אלהים</code> in WLC
         </div>
       </div>
 
@@ -569,7 +569,7 @@
         </div>
         <p class="tool-desc">Browse book names, IDs and chapter counts, including the Apocrypha.</p>
         <div class="tool-examples">
-          Filter by: <code>OT</code> (Old Testament), <code>NT</code> (New Testament), <code>AP</code> (Apocrypha)
+          Filter by: <code>OT</code> (Old Testament), <code>NT</code> (New Testament), <code>AP</code> (Apocrypha), <code>OT,NT</code> (66-book), <code>OT,AP</code> (Septuagint)
         </div>
       </div>
 
@@ -577,7 +577,7 @@
         <div class="tool-header">
           <span class="tool-name">list_translations</span>
         </div>
-        <p class="tool-desc">Check available editions and their languages.</p>
+        <p class="tool-desc">Check available editions, languages, testaments, versification, and capabilities (footnotes, aligned words, word-study tagging).</p>
       </div>
 
       <div class="tool">
@@ -626,11 +626,23 @@
         </div>
         <div class="translation">
           <span class="translation-id">BSB</span>
-          <span class="translation-name">Berean Standard Bible (66 books)</span>
+          <span class="translation-name">Berean Standard Bible (66 books, aligned words &amp; footnotes)</span>
+        </div>
+        <div class="translation">
+          <span class="translation-id">MSB</span>
+          <span class="translation-name">Majority Standard Bible (66 books, Majority Text NT)</span>
+        </div>
+        <div class="translation">
+          <span class="translation-id">BRENTON</span>
+          <span class="translation-name">Brenton’s English Septuagint (OT &amp; AP)</span>
         </div>
         <div class="translation">
           <span class="translation-id">WLC</span>
           <span class="translation-name">Westminster Leningrad Codex (Hebrew OT)</span>
+        </div>
+        <div class="translation">
+          <span class="translation-id">LXX</span>
+          <span class="translation-name">Greek Septuagint (OT &amp; AP)</span>
         </div>
         <div class="translation">
           <span class="translation-id">TCGNT</span>

@@ -30,6 +30,11 @@ export const SINGLE_TESTAMENT_TRANSLATIONS = new Set<string>([
   "sblgnt",
   "tcgnt",
 ]);
+export const CROSS_REFERENCES_FALLBACK_TRANSLATIONS = new Set<string>([
+  ...SINGLE_TESTAMENT_TRANSLATIONS,
+  "brenton",
+  "lxx",
+]);
 export const CROSS_REFERENCES_FALLBACK_TRANSLATION = "bsb";
 export const CROSS_REFERENCES_MAX_LIMIT = CROSS_REF_MAX_LIMIT;
 export const CROSS_REFERENCES_MAX_OFFSET = CROSS_REF_MAX_OFFSET;
@@ -455,10 +460,10 @@ export function canonicalizeCacheKey(path: string): string {
       const val = rawVal.replace(/\s+/g, "").toUpperCase();
       // Preserve ALL and empty values distinctly — upstream rejects /books?testament=ALL with 400.
       entries.push([key, val]);
-    } else if (key === "segments" || key === "words") {
+    } else if (key === "segments" || key === "words" || key === "footnotes") {
       const lower = rawVal.trim().toLowerCase();
       // Only normalize truthy flags accepted by upstream; preserve 0/false/no/empty
-      // distinctly because upstream rejects them with 400.
+      // distinctly because upstream rejects them with 400 (or treats empty as off).
       if (lower === "1" || lower === "true" || lower === "yes") {
         entries.push([key, "1"]);
       } else {
@@ -662,6 +667,7 @@ const TESTAMENT_LABELS: Record<string, string> = {
   NT: "New Testament",
   AP: "Apocrypha",
   "OT,NT": "Old and New Testaments",
+  "OT,AP": "Old Testament and Apocrypha",
 };
 
 function formatTestamentLabel(testament?: string): string | undefined {
@@ -1450,7 +1456,7 @@ export function buildCrossReferencesPath(
   const translation = options.translation?.trim().toLowerCase();
   if (translation) {
     params.set("translation", translation);
-    if (SINGLE_TESTAMENT_TRANSLATIONS.has(translation)) {
+    if (CROSS_REFERENCES_FALLBACK_TRANSLATIONS.has(translation)) {
       params.set("fallback", CROSS_REFERENCES_FALLBACK_TRANSLATION);
     }
     if (translation === "wlc") {

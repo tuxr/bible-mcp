@@ -1,5 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
 import {
   COMPARE_MAX_TRANSLATIONS,
   COMPARE_MIN_TRANSLATIONS,
@@ -18,11 +19,17 @@ import {
   languageDirection,
   languageScript,
   normalizeLexiconId,
+  type EditionVersification,
+  type FootnoteKind,
+  type FootnoteRef,
+  type TranslationApiResponse,
+  type VerseFootnote,
+  type VerseWord,
 } from "./scripture-contracts.ts";
 
 describe("scripture-contracts canonical parity", () => {
   it("exports version and shared pagination/batching constants", () => {
-    assert.equal(SCRIPTURE_CONTRACTS_VERSION, "2026-12-20.1");
+    assert.equal(SCRIPTURE_CONTRACTS_VERSION, "2026-12-21.3");
     assert.equal(CONCORDANCE_DEFAULT_LIMIT, 25);
     assert.equal(CONCORDANCE_MAX_LIMIT, 50);
     assert.equal(CONCORDANCE_MAX_OFFSET, 975);
@@ -133,6 +140,54 @@ describe("scripture-contracts canonical parity", () => {
       assert.equal(isRtlLanguage(lang), false, `expected LTR for ${String(lang)}`);
       assert.equal(languageDirection(lang), "ltr", `expected ltr for ${String(lang)}`);
       assert.equal(languageScript(lang), expectedScript, `script for ${String(lang)}`);
+    }
+  });
+
+  it("exposes Track 1 & 2 DTO shapes (footnotes, aligned words, LXX versification) and stays byte-identical to bible-api when sibling checkout exists", () => {
+    const sampleVersification: EditionVersification = "lxx";
+    const sampleKind: FootnoteKind = "apparatus";
+    const sampleRef: FootnoteRef = { label: "John 1:1", target: "JHN 1:1" };
+    const sampleFootnote: VerseFootnote = {
+      index: 0,
+      kind: sampleKind,
+      offset: 16,
+      text: "Variant note",
+      refs: [sampleRef],
+    };
+    const sampleAlignedWord: VerseWord = {
+      surface: "In the beginning",
+      start: 0,
+      end: 16,
+      original: "בְּרֵאשִׁ֖ית",
+      translit: "bə·rê·šîṯ",
+      strong: "H7225",
+      morph: "Prep-b | N-fs",
+    };
+    const sampleTranslation: Pick<
+      TranslationApiResponse,
+      "id" | "versification" | "has_aligned_words" | "has_footnotes"
+    > = {
+      id: "bsb",
+      versification: sampleVersification,
+      has_aligned_words: true,
+      has_footnotes: true,
+    };
+
+    assert.equal(sampleFootnote.kind, "apparatus");
+    assert.equal(sampleAlignedWord.start, 0);
+    assert.equal(sampleTranslation.has_aligned_words, true);
+
+    const apiContractUrl = new URL(
+      "../../bible-api/src/lib/scripture-contracts.ts",
+      import.meta.url
+    );
+    if (existsSync(apiContractUrl)) {
+      const mcpBytes = readFileSync(new URL("./scripture-contracts.ts", import.meta.url));
+      const apiBytes = readFileSync(apiContractUrl);
+      assert.ok(
+        mcpBytes.equals(apiBytes),
+        "src/scripture-contracts.ts must be byte-identical to bible-api/src/lib/scripture-contracts.ts"
+      );
     }
   });
 });

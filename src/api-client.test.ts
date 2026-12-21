@@ -1532,7 +1532,7 @@ describe("buildCrossReferencesPath and getCrossReferences", () => {
       buildCrossReferencesPath("John 3:16", { translation: "bsb", limit: 5, offset: 15 }),
       "/cross-references/John%203%3A16?translation=bsb&limit=5&offset=15"
     );
-    for (const edition of ["wlc", "sblgnt", "tcgnt", " WLC ", "SBLGNT"]) {
+    for (const edition of ["wlc", "sblgnt", "tcgnt", "brenton", "lxx", " WLC ", "SBLGNT", "BRENTON"]) {
       const normalized = edition.trim().toLowerCase();
       const targetSuffix = normalized === "wlc" ? "&target_versification=wlc" : "";
       assert.equal(
@@ -1848,6 +1848,38 @@ describe("Phase 1 M1: Cache-Control respect, bounded TTLs, byte-size eviction, a
       canonicalizeCacheKey("/chapters/Genesis/1?translation=kjv&words=1")
     );
     assert.equal(
+      canonicalizeCacheKey("/verses/Genesis%201:1?footnotes=true&translation=BSB"),
+      canonicalizeCacheKey("/verses/Genesis%201%3A1?translation=bsb&footnotes=1")
+    );
+    assert.equal(
+      canonicalizeCacheKey("/chapters/Genesis/1?footnotes=yes&words=true&translation=BSB"),
+      canonicalizeCacheKey("/chapters/Genesis/1?translation=bsb&words=1&footnotes=1")
+    );
+    assert.notEqual(
+      canonicalizeCacheKey("/verses/Genesis%201:1?translation=bsb&footnotes=1"),
+      canonicalizeCacheKey("/verses/Genesis%201:1?translation=bsb")
+    );
+    assert.notEqual(
+      canonicalizeCacheKey("/verses/Genesis%201:1?translation=bsb&footnotes=0"),
+      canonicalizeCacheKey("/verses/Genesis%201:1?translation=bsb")
+    );
+    assert.notEqual(
+      canonicalizeCacheKey("/verses/Genesis%201:1?translation=bsb&footnotes=0"),
+      canonicalizeCacheKey("/verses/Genesis%201:1?translation=bsb&footnotes=1")
+    );
+    assert.notEqual(
+      canonicalizeCacheKey("/verses/Genesis%201:1?translation=bsb&footnotes="),
+      canonicalizeCacheKey("/verses/Genesis%201:1?translation=bsb")
+    );
+    assert.notEqual(
+      canonicalizeCacheKey("/chapters/Genesis/1?translation=bsb&footnotes=false"),
+      canonicalizeCacheKey("/chapters/Genesis/1?translation=bsb")
+    );
+    assert.notEqual(
+      canonicalizeCacheKey("/chapters/Genesis/1?translation=bsb&footnotes=maybe"),
+      canonicalizeCacheKey("/chapters/Genesis/1?translation=bsb&footnotes=1")
+    );
+    assert.equal(
       canonicalizeCacheKey("/search?translation=WEB&q=love&offset=0"),
       canonicalizeCacheKey("/search?q=love")
     );
@@ -1919,7 +1951,8 @@ describe("Phase 1 M1: Cache-Control respect, bounded TTLs, byte-size eviction, a
           url.includes("translation=&") ||
           url.endsWith("translation=") ||
           url.includes("testament=ALL") ||
-          url.includes("segments=0")
+          url.includes("segments=0") ||
+          url.includes("footnotes=0")
         ) {
           return mockResponse({
             ok: false,
@@ -1957,6 +1990,19 @@ describe("Phase 1 M1: Cache-Control respect, bounded TTLs, byte-size eviction, a
       400
     );
     assert.deepEqual(goodVerse, { reference: "John 3:16" });
+
+    // footnotes=1 and footnotes=0 stay strictly separated from omitted footnotes
+    const beforeFootnotes = requestedUrls.length;
+    const [fnOn, fnBad] = await Promise.all([
+      fetchApi("/verses/Genesis%201:1?footnotes=1"),
+      fetchApi("/verses/Genesis%201:1?footnotes=0"),
+    ]);
+    assert.deepEqual(fnOn, { reference: "John 3:16" });
+    assert.deepEqual(fnBad, { error: "Invalid parameter" });
+    assert.equal(requestedUrls.length, beforeFootnotes + 2);
+    // Subsequent footnotes=true hits the cached footnotes=1 entry
+    await fetchApi("/verses/Genesis%201%3A1?footnotes=true&translation=WEB");
+    assert.equal(requestedUrls.length, beforeFootnotes + 2);
 
     const [badBooks, goodBooks] = await Promise.all([
       fetchApi("/books?testament=ALL"),

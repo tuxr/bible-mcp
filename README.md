@@ -21,16 +21,16 @@ ask for the passage as text.
 
 | Tool | When to use it |
 | --- | --- |
-| `get_verse` | Read a verse, range or list such as `Romans 14:14, 22-23`. |
-| `get_chapter` | Get a chapter with navigation. Set `include_words` to `true` for tagged Greek or Hebrew. |
+| `get_verse` | Read a verse, range or list such as `Romans 14:14, 22-23`. Set `include_words` to `true` for BSB aligned word study or tagged Greek/Hebrew, and `include_footnotes` to `true` for translator notes or textual apparatus. |
+| `get_chapter` | Get a chapter with navigation. Set `include_words` to `true` for BSB aligned word study or tagged Greek/Hebrew, and `include_footnotes` to `true` for footnotes. |
 | `read_bible` | Open a passage in the interactive reader in clients that support MCP Apps. |
 | `compare_translations` | Compare two to six editions. The default selection is BSB, WEB and KJV. |
-| `search_bible` | Search one translation. Filter by book or testament. Use `OT,NT` for the 66-book canon. Hebrew and Greek searches ignore diacritics. |
+| `search_bible` | Search one translation. Filter by book or testament. Use `OT,NT` for the 66-book canon or `OT,AP` for Septuagint editions. Hebrew and Greek searches ignore diacritics. |
 | `get_cross_references` | Find ranked related passages for one verse. Supply `ref_versification: "wlc"` for Masoretic verse numbering. Cross-testament previews can fall back to BSB. |
 | `lookup_lexicon` | Look up one Strong’s `id` such as `H7225`, or pass up to 50 in `ids`. |
 | `find_word_occurrences` | Find verses containing a Strong’s ID. Choose the original-language `source` and the display `translation` separately. Display defaults to BSB. |
-| `list_books` | Browse book IDs and chapter counts. Filter by `OT`, `NT` or `AP`. |
-| `list_translations` | Check which editions and languages the server offers. |
+| `list_books` | Browse book IDs and chapter counts. Filter by `OT`, `NT`, `AP`, `OT,NT`, or `OT,AP`. |
+| `list_translations` | Check available editions, languages, testaments, versification, and capabilities (footnotes, aligned words, original-language tagging). |
 | `get_random_verse` | Pick a verse, optionally restricted to a book or testament. |
 
 ## Prompts
@@ -46,11 +46,17 @@ Clients that expose MCP prompts can also start with one of these templates.
 ## Editions
 
 Verse lookup defaults to `web` (World English Bible). Both `web` and `kjv`
-(King James Version) include the Apocrypha. `bsb` (Berean Standard Bible)
-covers 66 books. For tagged word study, choose `wlc` (Westminster Leningrad
-Codex, Hebrew Old Testament), `tcgnt` (Text-Critical Greek New Testament) or
-`sblgnt` (SBL Greek New Testament). Check the testament before requesting a
-passage from a single-testament edition.
+(King James Version) include the Apocrypha and translator footnotes. `bsb`
+(Berean Standard Bible) and `msb` (Majority Standard Bible, Byzantine/Majority
+Text NT) cover 66 books; `bsb` also includes aligned English-to-original word
+study (`include_words: true`) and translator footnotes (`include_footnotes: true`).
+For the Septuagint (`OT,AP`, LXX versification), choose `brenton` (Brenton’s
+English Septuagint, with footnotes) or `lxx` (Greek Septuagint). For tagged
+original-language word study, choose `wlc` (Westminster Leningrad Codex, Hebrew
+Old Testament), `tcgnt` (Text-Critical Greek New Testament, with textual
+apparatus) or `sblgnt` (SBL Greek New Testament, with textual apparatus). Check
+the testament coverage via `list_translations` before requesting a passage from
+a single-testament or `OT,AP` edition.
 
 ## Agent plugin
 
