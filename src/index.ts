@@ -1,6 +1,7 @@
 import { createMcpHandler, type StatelessMcpHandler } from "agents/mcp/server";
 import {
   createFetchApi,
+  DEFAULT_BIBLE_API_URL,
   type BibleApiEnv,
   type FetchApi,
 } from "./api-client.ts";
@@ -11,6 +12,9 @@ export interface Env extends BibleApiEnv {
 }
 
 const MCP_RATE_LIMIT_PERIOD_SECONDS = 60;
+const MAX_RATE_LIMIT_UA_LENGTH = 64;
+const HEALTH_CHECK_TIMEOUT_MS = 3_000;
+const MAX_CACHED_URL_HANDLERS = 8;
 
 // =============================================================================
 // Favicon SVG - Simple book icon
@@ -65,6 +69,24 @@ function getClientIp(request?: Request): string | undefined {
   return ip || undefined;
 }
 
+/**
+ * Derive a rate-limit bucket key for /mcp requests.
+ * Uses verified cf-connecting-ip when present; otherwise falls back to
+ * `missing-ip:${ua}` (normalized/truncated User-Agent) so missing-IP traffic
+ * does not collide in a single global bucket.
+ */
+function getRateLimitKey(request: Request): string {
+  const ip = getClientIp(request);
+  if (ip) return ip;
+  const rawUa = request.headers.get("user-agent")?.trim() ?? "";
+  const normalizedUa = rawUa
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .slice(0, MAX_RATE_LIMIT_UA_LENGTH)
+    .trim();
+  return `missing-ip:${normalizedUa || "unknown"}`;
+}
+
 function withSecurityHeaders(response: Response): Response {
   const headers = new Headers(response.headers);
   headers.set("X-Content-Type-Options", "nosniff");
@@ -76,30 +98,134 @@ function withSecurityHeaders(response: Response): Response {
 }
 
 // =============================================================================
-// Per-env Stateless MCP Handler cache (preserves isolate LRU cache, fresh McpServer per request)
+// Stabilized Stateless MCP Handler cache
+// Preserves isolate LRU cache even when workerd passes fresh `env` wrapper objects,
+// while maintaining complete isolation between distinct mock bindings/URLs in tests.
 // =============================================================================
-const mcpHandlerByEnv = new WeakMap<Env, StatelessMcpHandler>();
+const mcpHandlerByBinding = new WeakMap<Fetcher, StatelessMcpHandler>();
+const mcpHandlerByUrl = new Map<string, StatelessMcpHandler>();
+let nativeBindingHandler:
+  | { handler: StatelessMcpHandler; envRef: BibleApiEnv }
+  | undefined;
+
+function isNativeServiceBinding(fetcher: Fetcher): boolean {
+  const proto = Object.getPrototypeOf(fetcher);
+  if (proto === null || proto === Object.prototype) {
+    return false;
+  }
+  return !Object.prototype.hasOwnProperty.call(fetcher, "fetch");
+}
+
+function buildStatelessHandler(apiEnv: BibleApiEnv): StatelessMcpHandler {
+  const baseFetchApi = createFetchApi(apiEnv);
+  // Public, unauthenticated, read-only MCP endpoint accessed by arbitrary browser-based clients
+  return createMcpHandler(
+    (reqCtx) => {
+      const clientIp = getClientIp(reqCtx.requestInfo);
+      const fetchApi: FetchApi = clientIp
+        ? (path, opts) => baseFetchApi(path, { ...opts, clientIp })
+        : baseFetchApi;
+      return createServer(fetchApi);
+    },
+    {
+      allowedOriginHostnames: "*",
+    }
+  );
+}
 
 function getMcpHandler(env: Env): StatelessMcpHandler {
-  let cached = mcpHandlerByEnv.get(env);
-  if (!cached) {
-    const baseFetchApi = createFetchApi(env);
-    // Public, unauthenticated, read-only MCP endpoint accessed by arbitrary browser-based clients
-    cached = createMcpHandler(
-      (reqCtx) => {
-        const clientIp = getClientIp(reqCtx.requestInfo);
-        const fetchApi: FetchApi = clientIp
-          ? (path, opts) => baseFetchApi(path, { ...opts, clientIp })
-          : baseFetchApi;
-        return createServer(fetchApi);
-      },
-      {
-        allowedOriginHostnames: "*",
+  if (env.BIBLE_API) {
+    if (isNativeServiceBinding(env.BIBLE_API)) {
+      if (!nativeBindingHandler) {
+        const envRef: BibleApiEnv = { BIBLE_API: env.BIBLE_API };
+        nativeBindingHandler = {
+          envRef,
+          handler: buildStatelessHandler(envRef),
+        };
+      } else {
+        nativeBindingHandler.envRef.BIBLE_API = env.BIBLE_API;
       }
-    );
-    mcpHandlerByEnv.set(env, cached);
+      return nativeBindingHandler.handler;
+    }
+
+    let cached = mcpHandlerByBinding.get(env.BIBLE_API);
+    if (!cached) {
+      cached = buildStatelessHandler({ BIBLE_API: env.BIBLE_API });
+      mcpHandlerByBinding.set(env.BIBLE_API, cached);
+    }
+    return cached;
+  }
+
+  const normalizedUrl = (env.BIBLE_API_URL || DEFAULT_BIBLE_API_URL).replace(/\/+$/, "");
+  let cached = mcpHandlerByUrl.get(normalizedUrl);
+  if (!cached) {
+    if (mcpHandlerByUrl.size >= MAX_CACHED_URL_HANDLERS) {
+      const oldestKey = mcpHandlerByUrl.keys().next().value;
+      if (oldestKey !== undefined) {
+        mcpHandlerByUrl.delete(oldestKey);
+      }
+    }
+    cached = buildStatelessHandler({ BIBLE_API_URL: normalizedUrl });
+    mcpHandlerByUrl.set(normalizedUrl, cached);
   }
   return cached;
+}
+
+async function handleHealthCheck(request: Request, env: Env): Promise<Response> {
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    return new Response(JSON.stringify({ error: "Method Not Allowed" }), {
+      status: 405,
+      headers: {
+        "Content-Type": "application/json",
+        Allow: "GET, HEAD",
+        "Cache-Control": "no-store",
+      },
+    });
+  }
+
+  const signal =
+    typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+      ? AbortSignal.timeout(HEALTH_CHECK_TIMEOUT_MS)
+      : undefined;
+  const init: RequestInit | undefined = signal ? { signal } : undefined;
+
+  let upstreamOk = false;
+  try {
+    let response: Response;
+    if (env.BIBLE_API) {
+      response = init
+        ? await env.BIBLE_API.fetch("https://internal/v1/health", init)
+        : await env.BIBLE_API.fetch("https://internal/v1/health");
+    } else {
+      const baseUrl = (env.BIBLE_API_URL || DEFAULT_BIBLE_API_URL).replace(/\/+$/, "");
+      const healthUrl = `${baseUrl}/v1/health`;
+      response = init ? await fetch(healthUrl, init) : await fetch(healthUrl);
+    }
+    upstreamOk = response.ok;
+    // Drain/cancel body to avoid holding open sockets in workerd
+    if (response.body && typeof response.body.cancel === "function") {
+      await response.body.cancel().catch(() => {});
+    }
+  } catch {
+    upstreamOk = false;
+  }
+
+  const status = upstreamOk ? 200 : 503;
+  const body =
+    request.method === "HEAD"
+      ? null
+      : JSON.stringify({
+          status: upstreamOk ? "ok" : "degraded",
+          version: SERVER_INFO.version,
+        });
+
+  return new Response(body, {
+    status,
+    headers: {
+      "Content-Type": "application/json",
+      "Cache-Control": "no-store",
+    },
+  });
 }
 
 async function handleRequest(
@@ -109,6 +235,11 @@ async function handleRequest(
 ): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname;
+
+  // Health check
+  if (path === "/health") {
+    return handleHealthCheck(request, env);
+  }
 
   // Favicon
   if (path === "/favicon.svg" || path === "/favicon.ico") {
@@ -133,7 +264,7 @@ async function handleRequest(
   // Stateless MCP protocol handler (SDK v2 factory invokes createServer per request)
   if (path === "/mcp" || path.startsWith("/mcp/")) {
     if (env.MCP_RATE_LIMITER && request.method !== "OPTIONS") {
-      const key = getClientIp(request) ?? "unknown";
+      const key = getRateLimitKey(request);
       try {
         const { success } = await env.MCP_RATE_LIMITER.limit({ key });
         if (!success) {

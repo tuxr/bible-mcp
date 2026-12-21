@@ -318,6 +318,8 @@ const SEARCH_BIBLE_SCHEMA = {
   translation: translationSchema,
 };
 
+const LOOKUP_LEXICON_MAX_IDS = 50;
+
 const LOOKUP_LEXICON_SCHEMA = {
   id: z
     .string()
@@ -327,7 +329,7 @@ const LOOKUP_LEXICON_SCHEMA = {
   ids: z
     .array(z.string().min(1))
     .min(1)
-    .max(50)
+    .max(LOOKUP_LEXICON_MAX_IDS)
     .optional()
     .describe("Batch of 1 to 50 Strong's lexicon IDs (e.g., ['G25', 'G2889', 'H7225'])"),
 };
@@ -460,12 +462,17 @@ const SINGLE_CHAPTER_BOOK_KEYS = new Set([
   "prayerofazariah", "s3y",
   "susanna", "sus",
   "belandthedragon", "bel",
+  "ps2", "psalm151", "psalms151", "ps151", "addps",
 ]);
 
 /**
  * Detect whether a reference is a single chapter reference (e.g., "Genesis 1",
  * "Psalm 23", "1 John 3") vs a verse, range, or comma-separated reference
- * (e.g., "John 3:16", "Jude 5", "Psalm 23, 24", "Romans 8:28-39").
+ * (e.g., "John 3:16", "Jude 1", "Jude 5", "PS2 1", "Psalm 23, 24", "Romans 8:28-39").
+ *
+ * Single-chapter books (Jude, Philemon, Obadiah, 2/3 John, PS2, etc.) always
+ * return `{ isChapter: false }` so `<Book> <N>` (including `"Jude 1"`) routes
+ * through `/verses/...` consistently between `read_bible` and `get_verse`.
  */
 export function isChapterReference(
   reference: string
@@ -483,7 +490,7 @@ export function isChapterReference(
     const chapter = Number.parseInt(match[2], 10);
     if (Number.isInteger(chapter) && chapter > 0) {
       const bookKey = book.toLowerCase().replace(/[^a-z0-9]/g, "");
-      if (chapter > 1 && SINGLE_CHAPTER_BOOK_KEYS.has(bookKey)) {
+      if (SINGLE_CHAPTER_BOOK_KEYS.has(bookKey)) {
         return { isChapter: false };
       }
       return { isChapter: true, book, chapter };
@@ -1005,16 +1012,41 @@ Examples: id="G25", id="H7225", ids=["G25", "G2316", "G2889"]`,
     },
     async ({ id, ids }) => {
       const rawIds: string[] = [];
-      if (id) rawIds.push(id);
-      if (ids) rawIds.push(...ids);
+      if (id !== undefined) rawIds.push(id);
+      if (ids !== undefined) rawIds.push(...ids);
 
-      const normalized = Array.from(
-        new Set(rawIds.map((entry) => entry.trim().toUpperCase()).filter(Boolean))
-      );
-
-      if (normalized.length === 0) {
+      if (rawIds.length === 0) {
         return formatToolError({
           error: "Provide at least one Strong's lexicon ID via 'id' or 'ids' (e.g., 'G25' or 'H7225').",
+        });
+      }
+
+      const invalidIds: string[] = [];
+      const normalizedSet = new Set<string>();
+      for (const raw of rawIds) {
+        const norm = normalizeLexiconId(raw);
+        if (!norm) {
+          invalidIds.push(raw);
+        } else {
+          normalizedSet.add(norm);
+        }
+      }
+
+      if (invalidIds.length > 0) {
+        const formatted = invalidIds
+          .slice(0, 5)
+          .map((value) => `"${value}"`)
+          .join(", ");
+        const more = invalidIds.length > 5 ? ` (+${invalidIds.length - 5} more)` : "";
+        return formatToolError({
+          error: `Invalid Strong's lexicon ID${invalidIds.length === 1 ? "" : "s"}: ${formatted}${more}. Expected Greek (e.g., 'G25') or Hebrew (e.g., 'H7225', 'H1254A') Strong's numbers.`,
+        });
+      }
+
+      const normalized = Array.from(normalizedSet);
+      if (normalized.length > LOOKUP_LEXICON_MAX_IDS) {
+        return formatToolError({
+          error: `Too many lexicon IDs (${normalized.length}). Maximum is ${LOOKUP_LEXICON_MAX_IDS} per request.`,
         });
       }
 
@@ -1043,7 +1075,16 @@ Examples: id="G25", id="H7225", ids=["G25", "G2316", "G2889"]`,
         return formatToolError(data, { lexiconId: normalized.join(", ") });
       }
 
-      const foundEntries = Object.values(data.entries ?? {});
+      const entriesByNormalizedId = new Map<string, LexiconEntry>();
+      for (const [entryKey, entry] of Object.entries(data.entries ?? {})) {
+        const normKey =
+          normalizeLexiconId(entryKey) ??
+          normalizeLexiconId(entry.strong) ??
+          entryKey.trim().toUpperCase();
+        entriesByNormalizedId.set(normKey, entry);
+      }
+
+      const foundEntries = Array.from(entriesByNormalizedId.values());
       if (foundEntries.length === 0) {
         return formatToolError(
           { error: "not found" },
@@ -1052,7 +1093,7 @@ Examples: id="G25", id="H7225", ids=["G25", "G2316", "G2889"]`,
       }
 
       const lines = foundEntries.map(formatLexiconEntry);
-      const missing = normalized.filter((reqId) => !(reqId in data.entries));
+      const missing = normalized.filter((reqId) => !entriesByNormalizedId.has(reqId));
       if (missing.length > 0) {
         lines.push(`Not found: ${missing.join(", ")}`);
       }

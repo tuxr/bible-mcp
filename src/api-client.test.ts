@@ -4,15 +4,21 @@ import {
   apiErrorFromBody,
   buildCrossReferencesPath,
   buildLexiconOccurrencesPath,
+  canonicalizeCacheKey,
   classifyCacheBucket,
   computeRetryDelayMs,
   createFetchApi,
+  DEFAULT_CONTENT_CACHE_MAX_TTL_MS,
+  DEFAULT_CONTENT_CACHE_TTL_MS,
   DEFAULT_MAX_RATE_LIMIT_RETRIES,
+  DEFAULT_METADATA_CACHE_MAX_TTL_MS,
+  DEFAULT_METADATA_CACHE_TTL_MS,
   formatApiError,
   formatMcpError,
   formatRateLimitMessage,
   formatToolError,
   friendlyHttpStatusMessage,
+  GENERIC_ABORTED,
   GENERIC_EMPTY_RESPONSE,
   GENERIC_INVALID_RESPONSE,
   GENERIC_NOT_FOUND,
@@ -24,6 +30,7 @@ import {
   isApiError,
   isRateLimitError,
   normalizeLexiconId,
+  parseCacheControl,
   parseRetryAfter,
   shouldRetryRateLimit,
   type CrossReferencesResponse,
@@ -1559,5 +1566,402 @@ describe("buildCrossReferencesPath and getCrossReferences", () => {
         clientIp: "203.0.113.10",
       },
     ]);
+  });
+});
+
+describe("Phase 1 M1: Cache-Control respect, bounded TTLs, byte-size eviction, and cache key canonicalization", () => {
+  it("parses Cache-Control directives cleanly", () => {
+    assert.deepEqual(parseCacheControl(null), { noStore: false, noCache: false });
+    assert.deepEqual(parseCacheControl("no-store"), { noStore: true, noCache: false });
+    assert.deepEqual(parseCacheControl("private, No-Store, max-age=60"), {
+      noStore: true,
+      noCache: false,
+      maxAgeMs: 60_000,
+    });
+    assert.deepEqual(parseCacheControl("no-cache"), { noStore: false, noCache: true });
+    assert.deepEqual(parseCacheControl('public, max-age="120"'), {
+      noStore: false,
+      noCache: false,
+      maxAgeMs: 120_000,
+    });
+    assert.deepEqual(parseCacheControl("public, max-age=0"), {
+      noStore: false,
+      noCache: false,
+      maxAgeMs: 0,
+    });
+  });
+
+  it("never caches responses with Cache-Control: no-store, no-cache, or max-age=0", async () => {
+    let calls = 0;
+    const responses = [
+      { headers: { "Cache-Control": "no-store" }, body: '{"occurrences":[],"totalVerses":0}' },
+      { headers: { "Cache-Control": "public, max-age=3600" }, body: '{"occurrences":[1],"totalVerses":1}' },
+    ];
+    const fetchApi = createFetchApi(
+      {},
+      async () => {
+        const next = responses[Math.min(calls, responses.length - 1)];
+        calls++;
+        return mockResponse({
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          body: next.body,
+          headers: next.headers,
+        });
+      },
+      { maxRateLimitRetries: 0, enableCache: true }
+    );
+
+    // First response has Cache-Control: no-store (e.g., empty concordance response) -> must NOT cache
+    const first = await fetchApi<{ totalVerses: number }>("/lexicon/G25/occurrences?translation=bsb");
+    assert.deepEqual(first, { occurrences: [], totalVerses: 0 });
+    assert.equal(calls, 1);
+
+    // Second request refetches and gets the populated cacheable response
+    const second = await fetchApi<{ totalVerses: number }>("/lexicon/G25/occurrences?translation=bsb");
+    assert.deepEqual(second, { occurrences: [1], totalVerses: 1 });
+    assert.equal(calls, 2);
+
+    // Third request hits cache now that upstream sent max-age=3600
+    const third = await fetchApi<{ totalVerses: number }>("/lexicon/G25/occurrences?translation=bsb");
+    assert.deepEqual(third, { occurrences: [1], totalVerses: 1 });
+    assert.equal(calls, 2);
+
+    // Also verify no-cache and max-age=0 are never cached
+    let nonCacheCalls = 0;
+    const noCacheApi = createFetchApi(
+      {},
+      async (input) => {
+        nonCacheCalls++;
+        const url = String(input);
+        const cc = url.includes("no-cache-case") ? "no-cache" : "public, max-age=0";
+        return mockResponse({
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          body: JSON.stringify({ call: nonCacheCalls }),
+          headers: { "Cache-Control": cc },
+        });
+      },
+      { maxRateLimitRetries: 0, enableCache: true }
+    );
+
+    await noCacheApi("/verses/no-cache-case");
+    await noCacheApi("/verses/no-cache-case");
+    await noCacheApi("/verses/zero-max-age");
+    await noCacheApi("/verses/zero-max-age");
+    assert.equal(nonCacheCalls, 4);
+  });
+
+  it("enforces bounded default TTLs and caps upstream max-age on metadata and content buckets", async () => {
+    let calls = 0;
+    let clock = 10_000;
+    const fetchApi = createFetchApi(
+      {},
+      async (input) => {
+        calls++;
+        const url = String(input);
+        const headers: Record<string, string> = {};
+        if (url.includes("short-ttl")) {
+          headers["Cache-Control"] = "public, max-age=60";
+        } else if (url.includes("huge-ttl")) {
+          headers["Cache-Control"] = "public, max-age=86400";
+        }
+        return mockResponse({
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          body: JSON.stringify({ call: calls }),
+          headers,
+        });
+      },
+      { maxRateLimitRetries: 0, enableCache: true, now: () => clock }
+    );
+
+    // Metadata default TTL (10m) when max-age absent
+    await fetchApi("/translations");
+    clock += DEFAULT_METADATA_CACHE_TTL_MS - 1;
+    await fetchApi("/translations");
+    assert.equal(calls, 1);
+    clock += 1;
+    await fetchApi("/translations");
+    assert.equal(calls, 2);
+
+    // Content default TTL (30m) when max-age absent
+    await fetchApi("/verses/John%203:16");
+    clock += DEFAULT_CONTENT_CACHE_TTL_MS - 1;
+    await fetchApi("/verses/John%203:16");
+    assert.equal(calls, 3);
+    clock += 1;
+    await fetchApi("/verses/John%203:16");
+    assert.equal(calls, 4);
+
+    // Upstream max-age=60 respected when smaller than bucket cap
+    await fetchApi("/verses/short-ttl");
+    clock += 59_999;
+    await fetchApi("/verses/short-ttl");
+    assert.equal(calls, 5);
+    clock += 1;
+    await fetchApi("/verses/short-ttl");
+    assert.equal(calls, 6);
+
+    // Upstream max-age=86400 capped at bucket max TTL (15m metadata, 60m content)
+    await fetchApi("/books?q=huge-ttl");
+    clock += DEFAULT_METADATA_CACHE_MAX_TTL_MS - 1;
+    await fetchApi("/books?q=huge-ttl");
+    assert.equal(calls, 7);
+    clock += 1;
+    await fetchApi("/books?q=huge-ttl");
+    assert.equal(calls, 8);
+
+    await fetchApi("/verses/huge-ttl");
+    clock += DEFAULT_CONTENT_CACHE_MAX_TTL_MS - 1;
+    await fetchApi("/verses/huge-ttl");
+    assert.equal(calls, 9);
+    clock += 1;
+    await fetchApi("/verses/huge-ttl");
+    assert.equal(calls, 10);
+  });
+
+  it("evicts LRU entries on byte-size overflow and skips single entries larger than maxBytes", async () => {
+    let calls = 0;
+    const fetchApi = createFetchApi(
+      {},
+      async (input) => {
+        calls++;
+        const url = String(input);
+        const size = url.includes("oversized") ? 400 : 100;
+        return mockResponse({
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          body: JSON.stringify({ pad: "x".repeat(size), call: calls }),
+        });
+      },
+      {
+        maxRateLimitRetries: 0,
+        enableCache: true,
+        cacheLimits: { content: 100, contentMaxBytes: 650 },
+      }
+    );
+
+    // Each normal entry is ~key(~60B) + body(~240B) = ~300B, so 2 fit in 650B, 3rd evicts LRU
+    await fetchApi("/verses/A");
+    await fetchApi("/verses/B");
+    await fetchApi("/verses/A"); // hit -> refreshes A so B is LRU
+    assert.equal(calls, 2);
+
+    await fetchApi("/verses/C"); // exceeds 650B -> evicts B
+    assert.equal(calls, 3);
+    await fetchApi("/verses/A"); // still cached
+    assert.equal(calls, 3);
+    await fetchApi("/verses/B"); // was evicted -> refetch (evicts C)
+    assert.equal(calls, 4);
+
+    // Oversized single item (~840B > 650B) is skipped and never cached, without evicting A/B
+    await fetchApi("/verses/oversized");
+    await fetchApi("/verses/oversized");
+    assert.equal(calls, 6);
+    await fetchApi("/verses/B"); // still cached
+    assert.equal(calls, 6);
+  });
+
+  it("canonicalizes cache keys so equivalent requests share cache entries without mutating upstream paths", async () => {
+    assert.equal(
+      canonicalizeCacheKey("/verses/John%203:16"),
+      "/verses/John%203%3A16?translation=web"
+    );
+    assert.equal(
+      canonicalizeCacheKey("/verses/John%203%3A16?segments=true&translation=WEB"),
+      canonicalizeCacheKey("/verses/John%203:16?translation=web&segments=1")
+    );
+    assert.equal(
+      canonicalizeCacheKey("/chapters/Genesis/1?words=false&translation=KJV"),
+      canonicalizeCacheKey("/chapters/Genesis/1?translation=kjv")
+    );
+    assert.equal(
+      canonicalizeCacheKey("/books?testament=all"),
+      canonicalizeCacheKey("/books")
+    );
+    assert.equal(
+      canonicalizeCacheKey("/search?translation=WEB&q=love&offset=0"),
+      canonicalizeCacheKey("/search?q=love")
+    );
+    assert.equal(
+      canonicalizeCacheKey("/lexicon/g0025"),
+      canonicalizeCacheKey("/lexicon/G25")
+    );
+    assert.equal(
+      canonicalizeCacheKey("/lexicon?ids=H07225,g0025"),
+      canonicalizeCacheKey("/lexicon?ids=G25,H7225")
+    );
+    assert.equal(
+      canonicalizeCacheKey("/cross-references/John%203:16?offset=0&ref_versification=english"),
+      canonicalizeCacheKey("/cross-references/John%203%3A16?translation=web")
+    );
+
+    const requestedUrls: string[] = [];
+    const fetchApi = createFetchApi(
+      {},
+      async (input) => {
+        requestedUrls.push(String(input));
+        return mockResponse({
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          body: '{"reference":"John 3:16"}',
+        });
+      },
+      { maxRateLimitRetries: 0, enableCache: true }
+    );
+
+    await fetchApi("/verses/John%203:16?segments=true&translation=WEB");
+    await fetchApi("/verses/John%203%3A16?translation=web&segments=1");
+    assert.equal(requestedUrls.length, 1);
+    assert.equal(
+      requestedUrls[0],
+      "http://localhost:8787/v1/verses/John%203:16?segments=true&translation=WEB"
+    );
+  });
+});
+
+describe("Phase 1 M6: Total retry deadline and caller AbortError handling", () => {
+  it("enforces totalTimeoutMs across retry attempts and stops sleeping when remaining budget is exhausted", async () => {
+    let clock = 0;
+    let calls = 0;
+    const delays: number[] = [];
+
+    const fetchApi = createFetchApi(
+      {},
+      async () => {
+        calls++;
+        // Each upstream call takes 3500ms of our 6000ms total budget
+        clock += 3_500;
+        return mockResponse({
+          ok: false,
+          status: 429,
+          statusText: "Too Many Requests",
+          body: "",
+          headers: { "Retry-After": "2" },
+        });
+      },
+      {
+        maxRateLimitRetries: 2,
+        totalTimeoutMs: 6_000,
+        now: () => clock,
+        sleep: async (ms) => {
+          delays.push(ms);
+          clock += ms;
+        },
+      }
+    );
+
+    const result = await fetchApi("/test");
+
+    // Attempt 0: clock=3500, remaining=2500 > delay=2000 -> sleeps 2000 (clock=5500)
+    // Attempt 1: clock=9000, remaining=-3000 <= delay=2000 -> stops without sleeping or attempt 2
+    assert.equal(calls, 2);
+    assert.deepEqual(delays, [2000]);
+    assert.deepEqual(result, {
+      error: "Rate limit exceeded. Please try again in 2 seconds.",
+      rateLimited: true,
+      retryAfterSeconds: 2,
+    });
+  });
+
+  it("does not retry caller-aborted requests and returns GENERIC_ABORTED instead of GENERIC_UNREACHABLE", async () => {
+    // 1. Pre-aborted signal never invokes fetch
+    let preAbortedCalls = 0;
+    const preAbortedApi = createFetchApi(
+      {},
+      async () => {
+        preAbortedCalls++;
+        return mockResponse({ ok: true, status: 200, statusText: "OK", body: '{"ok":true}' });
+      },
+      { maxRateLimitRetries: 2, enableCache: false }
+    );
+    const preController = new AbortController();
+    preController.abort();
+    const preResult = await preAbortedApi("/random", { signal: preController.signal });
+    assert.equal(preAbortedCalls, 0);
+    assert.deepEqual(preResult, { error: GENERIC_ABORTED, aborted: true });
+
+    // 2. AbortError during fetch returns GENERIC_ABORTED (not GENERIC_UNREACHABLE, not retryable)
+    let midFetchCalls = 0;
+    const midController = new AbortController();
+    const midFetchApi = createFetchApi(
+      {},
+      async (_input, init) => {
+        midFetchCalls++;
+        midController.abort();
+        assert.equal(init?.signal, midController.signal);
+        throw new DOMException("Aborted", "AbortError");
+      },
+      { maxRateLimitRetries: 2, enableCache: false }
+    );
+    const midResult = await midFetchApi("/random", { signal: midController.signal });
+    assert.equal(midFetchCalls, 1);
+    assert.deepEqual(midResult, { error: GENERIC_ABORTED, aborted: true });
+
+    // 3. Aborting during a 429 retry sleep cancels immediately without making another attempt
+    let sleepAbortCalls = 0;
+    const sleepController = new AbortController();
+    const sleepAbortApi = createFetchApi(
+      {},
+      async () => {
+        sleepAbortCalls++;
+        return mockResponse({
+          ok: false,
+          status: 429,
+          statusText: "Too Many Requests",
+          body: "",
+          headers: { "Retry-After": "5" },
+        });
+      },
+      {
+        maxRateLimitRetries: 2,
+        enableCache: false,
+        sleep: async () => {
+          sleepController.abort();
+        },
+      }
+    );
+    const sleepAbortResult = await sleepAbortApi("/random", { signal: sleepController.signal });
+    assert.equal(sleepAbortCalls, 1);
+    assert.deepEqual(sleepAbortResult, { error: GENERIC_ABORTED, aborted: true });
+  });
+
+  it("does not propagate one caller's abort to a concurrent coalesced caller", async () => {
+    let calls = 0;
+    const controllerA = new AbortController();
+    const fetchApi = createFetchApi(
+      {},
+      async (_input, init) => {
+        calls++;
+        if (calls === 1) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          if (init?.signal?.aborted) {
+            throw new DOMException("Aborted", "AbortError");
+          }
+        }
+        return mockResponse({
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          body: '{"reference":"John 3:16"}',
+        });
+      },
+      { maxRateLimitRetries: 0, enableCache: true }
+    );
+
+    const pA = fetchApi("/verses/John%203:16", { signal: controllerA.signal });
+    const pB = fetchApi("/verses/John%203:16");
+    controllerA.abort();
+
+    const [resA, resB] = await Promise.all([pA, pB]);
+    assert.deepEqual(resA, { error: GENERIC_ABORTED, aborted: true });
+    assert.deepEqual(resB, { reference: "John 3:16" });
+    assert.equal(calls, 2);
   });
 });

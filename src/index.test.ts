@@ -89,6 +89,87 @@ describe("Worker entrypoint routes and security headers", () => {
     }
   });
 
+  it("serves GET and HEAD /health returning 200 ok when upstream /v1/health succeeds", async () => {
+    const requestedUrls: string[] = [];
+    const env: Env = {
+      BIBLE_API: {
+        fetch: async (input: RequestInfo | URL) => {
+          requestedUrls.push(String(input));
+          return new Response(JSON.stringify({ status: "ok" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        },
+      } as unknown as Fetcher,
+    };
+
+    const getRes = await worker.fetch(
+      new Request("https://mcp.lucetbible.com/health"),
+      env,
+      mockCtx
+    );
+    assert.equal(getRes.status, 200);
+    assert.equal(getRes.headers.get("Content-Type"), "application/json");
+    assert.equal(getRes.headers.get("Cache-Control"), "no-store");
+    assert.equal(getRes.headers.get("X-Content-Type-Options"), "nosniff");
+    assert.deepEqual(await getRes.json(), { status: "ok", version: "2.2.0" });
+
+    const headRes = await worker.fetch(
+      new Request("https://mcp.lucetbible.com/health", { method: "HEAD" }),
+      env,
+      mockCtx
+    );
+    assert.equal(headRes.status, 200);
+    assert.equal(headRes.headers.get("Cache-Control"), "no-store");
+    assert.equal(await headRes.text(), "");
+    assert.deepEqual(requestedUrls, [
+      "https://internal/v1/health",
+      "https://internal/v1/health",
+    ]);
+  });
+
+  it("returns 503 degraded on /health when upstream fails or returns non-2xx, and 405 for POST", async () => {
+    const unhealthyEnv: Env = {
+      BIBLE_API: {
+        fetch: async () => new Response("Service Unavailable", { status: 503 }),
+      } as unknown as Fetcher,
+    };
+    const degradedRes = await worker.fetch(
+      new Request("https://mcp.lucetbible.com/health"),
+      unhealthyEnv,
+      mockCtx
+    );
+    assert.equal(degradedRes.status, 503);
+    assert.equal(degradedRes.headers.get("Cache-Control"), "no-store");
+    assert.equal(degradedRes.headers.get("X-Content-Type-Options"), "nosniff");
+    assert.deepEqual(await degradedRes.json(), { status: "degraded", version: "2.2.0" });
+
+    const throwingEnv: Env = {
+      BIBLE_API: {
+        fetch: async () => {
+          throw new Error("connection refused");
+        },
+      } as unknown as Fetcher,
+    };
+    const errorRes = await worker.fetch(
+      new Request("https://mcp.lucetbible.com/health"),
+      throwingEnv,
+      mockCtx
+    );
+    assert.equal(errorRes.status, 503);
+    assert.equal(errorRes.headers.get("Cache-Control"), "no-store");
+    assert.deepEqual(await errorRes.json(), { status: "degraded", version: "2.2.0" });
+
+    const methodNotAllowed = await worker.fetch(
+      new Request("https://mcp.lucetbible.com/health", { method: "POST" }),
+      unhealthyEnv,
+      mockCtx
+    );
+    assert.equal(methodNotAllowed.status, 405);
+    assert.equal(methodNotAllowed.headers.get("Allow"), "GET, HEAD");
+    assert.equal(methodNotAllowed.headers.get("Cache-Control"), "no-store");
+  });
+
   it("returns 404 for unknown routes with X-Content-Type-Options: nosniff", async () => {
     const res = await worker.fetch(
       new Request("https://mcp.lucetbible.com/does-not-exist"),
@@ -140,7 +221,7 @@ describe("Worker /mcp edge rate limiting", () => {
     assert.equal(body.retry_after, 60);
   });
 
-  it("keys rate limiting on 'unknown' when cf-connecting-ip is absent (ignores X-Forwarded-For)", async () => {
+  it("keys rate limiting on 'missing-ip:<normalized-ua>' when cf-connecting-ip is absent (ignores X-Forwarded-For)", async () => {
     const seenKeys: string[] = [];
     const env: Env = {
       MCP_RATE_LIMITER: {
@@ -151,7 +232,7 @@ describe("Worker /mcp edge rate limiting", () => {
       },
     };
 
-    const res = await worker.fetch(
+    const resNoUa = await worker.fetch(
       createMcpToolCallRequest(
         "get_random_verse",
         {},
@@ -160,9 +241,39 @@ describe("Worker /mcp edge rate limiting", () => {
       env,
       mockCtx
     );
+    assert.equal(resNoUa.status, 429);
 
-    assert.equal(res.status, 429);
-    assert.deepEqual(seenKeys, ["unknown"]);
+    const resAgentA = await worker.fetch(
+      createMcpToolCallRequest(
+        "get_random_verse",
+        {},
+        {
+          "user-agent": "  Claude-Desktop/1.2   macOS  ",
+          "x-forwarded-for": "10.0.0.99",
+        }
+      ),
+      env,
+      mockCtx
+    );
+    assert.equal(resAgentA.status, 429);
+
+    const longUa = "CustomClient/" + "a".repeat(100);
+    const resAgentB = await worker.fetch(
+      createMcpToolCallRequest(
+        "get_random_verse",
+        {},
+        { "user-agent": longUa }
+      ),
+      env,
+      mockCtx
+    );
+    assert.equal(resAgentB.status, 429);
+
+    assert.deepEqual(seenKeys, [
+      "missing-ip:unknown",
+      "missing-ip:claude-desktop/1.2 macos",
+      `missing-ip:${longUa.toLowerCase().slice(0, 64)}`,
+    ]);
   });
 
   it("fails open when MCP_RATE_LIMITER throws an unexpected error", async () => {
@@ -333,5 +444,68 @@ describe("Worker /mcp X-Lucet-Client-IP forwarding to BIBLE_API", () => {
         clientIp: "198.51.100.88",
       },
     ]);
+  });
+});
+
+describe("Worker isolate handler cache stabilization", () => {
+  it("retains the isolate LRU cache when distinct env wrapper objects share the same BIBLE_API binding", async () => {
+    let upstreamCalls = 0;
+    const sharedBinding = {
+      fetch: async () => {
+        upstreamCalls++;
+        return new Response(JSON.stringify(MOCK_WEB_VERSE_RESPONSE), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    } as unknown as Fetcher;
+
+    // Pass two distinct env wrapper objects (simulating workerd per-request env wrappers)
+    const res1 = await worker.fetch(
+      createMcpToolCallRequest("get_verse", { reference: "John 3:16" }),
+      { BIBLE_API: sharedBinding },
+      mockCtx
+    );
+    const res2 = await worker.fetch(
+      createMcpToolCallRequest("get_verse", { reference: "John 3:16", translation: "WEB" }),
+      { BIBLE_API: sharedBinding },
+      mockCtx
+    );
+
+    assert.equal(res1.status, 200);
+    assert.equal(res2.status, 200);
+    assert.equal(upstreamCalls, 1);
+  });
+
+  it("isolates handlers across distinct BIBLE_API mock bindings", async () => {
+    let callsA = 0;
+    let callsB = 0;
+    const envA: Env = {
+      BIBLE_API: {
+        fetch: async () => {
+          callsA++;
+          return new Response(JSON.stringify(MOCK_WEB_VERSE_RESPONSE), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        },
+      } as unknown as Fetcher,
+    };
+    const envB: Env = {
+      BIBLE_API: {
+        fetch: async () => {
+          callsB++;
+          return new Response(JSON.stringify(MOCK_WEB_VERSE_RESPONSE), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        },
+      } as unknown as Fetcher,
+    };
+
+    await worker.fetch(createMcpToolCallRequest("get_verse", { reference: "John 3:16" }), envA, mockCtx);
+    await worker.fetch(createMcpToolCallRequest("get_verse", { reference: "John 3:16" }), envB, mockCtx);
+    assert.equal(callsA, 1);
+    assert.equal(callsB, 1);
   });
 });

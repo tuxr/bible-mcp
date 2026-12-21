@@ -2,6 +2,7 @@ export interface ApiError {
   error: string;
   rateLimited?: boolean;
   retryable?: boolean;
+  aborted?: boolean;
   retryAfterSeconds?: number;
 }
 
@@ -123,7 +124,15 @@ export interface CacheLimits {
   metadata?: number;
   content?: number;
   search?: number;
+  metadataTtlMs?: number;
+  metadataMaxTtlMs?: number;
+  contentTtlMs?: number;
+  contentMaxTtlMs?: number;
   searchTtlMs?: number;
+  searchMaxTtlMs?: number;
+  metadataMaxBytes?: number;
+  contentMaxBytes?: number;
+  searchMaxBytes?: number;
 }
 
 export interface FetchApiOptions {
@@ -137,14 +146,16 @@ export interface FetchApiOptions {
   sleep?: (ms: number) => Promise<void>;
   /** Enable bounded in-isolate LRU caching for immutable/stable endpoints (default true). */
   enableCache?: boolean;
-  /** Override cache sizes and TTLs (mainly for tests). */
+  /** Override cache sizes, TTLs, and byte caps (mainly for tests). */
   cacheLimits?: CacheLimits;
-  /** Injectable clock for TTL tests; defaults to Date.now. */
+  /** Injectable clock for TTL/deadline tests; defaults to Date.now. */
   now?: () => number;
   /** End-user client IP (from cf-connecting-ip) to forward as X-Lucet-Client-IP. */
   clientIp?: string;
-  /** Bounded timeout in ms for upstream Bible API requests (default 15000ms). */
+  /** Bounded timeout in ms per upstream attempt (default 15000ms). */
   timeoutMs?: number;
+  /** Overall deadline in ms across all attempts and retry sleeps (default 20000ms). */
+  totalTimeoutMs?: number;
   /** Optional caller AbortSignal for upstream Bible API requests. */
   signal?: AbortSignal;
 }
@@ -161,35 +172,131 @@ export const DEFAULT_MAX_RATE_LIMIT_RETRIES = 2;
 export const DEFAULT_RETRY_BASE_DELAY_MS = 500;
 export const DEFAULT_MAX_RETRY_DELAY_MS = 5000;
 export const DEFAULT_FETCH_TIMEOUT_MS = 15_000;
+export const DEFAULT_TOTAL_TIMEOUT_MS = 20_000;
 export const DEFAULT_METADATA_CACHE_MAX = 16;
 export const DEFAULT_CONTENT_CACHE_MAX = 128;
 export const DEFAULT_SEARCH_CACHE_MAX = 64;
+export const DEFAULT_METADATA_CACHE_TTL_MS = 10 * 60 * 1000;
+export const DEFAULT_METADATA_CACHE_MAX_TTL_MS = 15 * 60 * 1000;
+export const DEFAULT_CONTENT_CACHE_TTL_MS = 30 * 60 * 1000;
+export const DEFAULT_CONTENT_CACHE_MAX_TTL_MS = 60 * 60 * 1000;
 export const DEFAULT_SEARCH_CACHE_TTL_MS = 300_000;
+export const DEFAULT_SEARCH_CACHE_MAX_TTL_MS = 300_000;
+export const DEFAULT_METADATA_CACHE_MAX_BYTES = 512 * 1024;
+export const DEFAULT_CONTENT_CACHE_MAX_BYTES = 16 * 1024 * 1024;
+export const DEFAULT_SEARCH_CACHE_MAX_BYTES = 4 * 1024 * 1024;
+
+export interface ParsedCacheControl {
+  noStore: boolean;
+  noCache: boolean;
+  maxAgeMs?: number;
+}
+
+/** Parse relevant HTTP Cache-Control directives (no-store, no-cache, max-age). */
+export function parseCacheControl(header: string | null): ParsedCacheControl {
+  const result: ParsedCacheControl = { noStore: false, noCache: false };
+  if (!header) return result;
+
+  for (const rawDirective of header.split(",")) {
+    const directive = rawDirective.trim();
+    if (!directive) continue;
+
+    const eqIdx = directive.indexOf("=");
+    const name = (eqIdx === -1 ? directive : directive.slice(0, eqIdx))
+      .trim()
+      .toLowerCase();
+    const rawValue = eqIdx === -1 ? undefined : directive.slice(eqIdx + 1).trim();
+
+    if (name === "no-store") {
+      result.noStore = true;
+    } else if (name === "no-cache") {
+      result.noCache = true;
+    } else if (name === "max-age" && rawValue !== undefined) {
+      const unquoted =
+        rawValue.startsWith('"') && rawValue.endsWith('"')
+          ? rawValue.slice(1, -1)
+          : rawValue;
+      if (/^\d+$/.test(unquoted)) {
+        const seconds = Number.parseInt(unquoted, 10);
+        if (Number.isSafeInteger(seconds) && seconds >= 0) {
+          result.maxAgeMs = seconds * 1000;
+        }
+      }
+    }
+  }
+
+  return result;
+}
 
 interface CacheEntry {
   value: unknown;
-  expiresAt: number | null;
+  expiresAt: number;
+  bytes: number;
 }
 
 type CacheBucket = "metadata" | "content" | "search";
 
+function estimateValueBytes(value: unknown): number {
+  try {
+    const serialized = JSON.stringify(value);
+    return serialized ? serialized.length * 2 : 0;
+  } catch {
+    return 0;
+  }
+}
+
 class BoundedLruCache {
   private readonly store = new Map<string, CacheEntry>();
   private readonly maxEntries: number;
-  private readonly ttlMs: number | null;
+  private readonly maxBytes: number;
+  private readonly defaultTtlMs: number;
+  private readonly maxTtlMs: number;
   private readonly now: () => number;
+  private totalBytes = 0;
 
-  constructor(maxEntries: number, ttlMs: number | null, now: () => number) {
-    this.maxEntries = maxEntries;
-    this.ttlMs = ttlMs;
-    this.now = now;
+  constructor(options: {
+    maxEntries: number;
+    maxBytes: number;
+    defaultTtlMs: number;
+    maxTtlMs: number;
+    now: () => number;
+  }) {
+    this.maxEntries = options.maxEntries;
+    this.maxBytes = options.maxBytes;
+    this.defaultTtlMs = options.defaultTtlMs;
+    this.maxTtlMs = options.maxTtlMs;
+    this.now = options.now;
+  }
+
+  private deleteEntry(key: string, entry: CacheEntry): void {
+    this.store.delete(key);
+    this.totalBytes = Math.max(0, this.totalBytes - entry.bytes);
+  }
+
+  private pruneExpired(currentTime: number): void {
+    for (const [key, entry] of this.store) {
+      if (currentTime >= entry.expiresAt) {
+        this.deleteEntry(key, entry);
+      }
+    }
+  }
+
+  resolveTtlMs(cacheControl?: ParsedCacheControl): number | null {
+    if (cacheControl?.noStore || cacheControl?.noCache) {
+      return null;
+    }
+    const rawTtl =
+      cacheControl?.maxAgeMs !== undefined
+        ? Math.min(cacheControl.maxAgeMs, this.maxTtlMs)
+        : Math.min(this.defaultTtlMs, this.maxTtlMs);
+    return rawTtl > 0 ? rawTtl : null;
   }
 
   get(key: string): unknown | undefined {
     const entry = this.store.get(key);
     if (!entry) return undefined;
-    if (entry.expiresAt !== null && this.now() >= entry.expiresAt) {
-      this.store.delete(key);
+    if (this.now() >= entry.expiresAt) {
+      this.deleteEntry(key, entry);
       return undefined;
     }
     // Refresh recency (Map preserves insertion order)
@@ -198,34 +305,197 @@ class BoundedLruCache {
     return entry.value;
   }
 
-  set(key: string, value: unknown): void {
-    if (this.maxEntries <= 0) return;
-    if (this.store.has(key)) {
-      this.store.delete(key);
-    } else if (this.store.size >= this.maxEntries) {
-      const oldestKey = this.store.keys().next().value;
-      if (oldestKey !== undefined) {
-        this.store.delete(oldestKey);
-      }
+  set(
+    key: string,
+    value: unknown,
+    options?: { ttlMs?: number; approxValueBytes?: number }
+  ): void {
+    if (this.maxEntries <= 0 || this.maxBytes <= 0) return;
+    const ttlMs = options?.ttlMs ?? Math.min(this.defaultTtlMs, this.maxTtlMs);
+    if (ttlMs <= 0) return;
+
+    const valueBytes =
+      options?.approxValueBytes !== undefined
+        ? Math.max(0, options.approxValueBytes)
+        : estimateValueBytes(value);
+    const entryBytes = key.length * 2 + valueBytes;
+
+    const existing = this.store.get(key);
+    if (existing) {
+      this.deleteEntry(key, existing);
     }
-    const expiresAt = this.ttlMs === null ? null : this.now() + this.ttlMs;
-    this.store.set(key, { value, expiresAt });
+
+    // Never store a single entry that exceeds the bucket's byte cap.
+    if (entryBytes > this.maxBytes) {
+      return;
+    }
+
+    const currentTime = this.now();
+    if (this.store.size >= this.maxEntries || this.totalBytes + entryBytes > this.maxBytes) {
+      this.pruneExpired(currentTime);
+    }
+
+    while (
+      this.store.size > 0 &&
+      (this.store.size >= this.maxEntries || this.totalBytes + entryBytes > this.maxBytes)
+    ) {
+      const oldest = this.store.entries().next().value;
+      if (!oldest) break;
+      this.deleteEntry(oldest[0], oldest[1]);
+    }
+
+    this.store.set(key, {
+      value,
+      expiresAt: currentTime + ttlMs,
+      bytes: entryBytes,
+    });
+    this.totalBytes += entryBytes;
   }
 }
 
+function normalizePathSegment(segment: string): string {
+  try {
+    return encodeURIComponent(decodeURIComponent(segment));
+  } catch {
+    return segment;
+  }
+}
+
+/**
+ * Canonicalize an API path + query string into a stable cache/coalescing key
+ * without mutating the upstream request path.
+ */
+export function canonicalizeCacheKey(path: string): string {
+  const qIdx = path.indexOf("?");
+  const rawPathname = qIdx === -1 ? path : path.slice(0, qIdx);
+  const rawSearch = qIdx === -1 ? "" : path.slice(qIdx + 1);
+
+  const trimmedPath =
+    rawPathname.length > 1 ? rawPathname.replace(/\/+$/, "") : rawPathname;
+  const segments = trimmedPath.split("/");
+  for (let i = 1; i < segments.length; i++) {
+    segments[i] = normalizePathSegment(segments[i]);
+  }
+  if (segments[1] === "lexicon" && segments[2]) {
+    try {
+      const decodedId = decodeURIComponent(segments[2]);
+      const normId = normalizeLexiconId(decodedId);
+      if (normId) {
+        segments[2] = encodeURIComponent(normId);
+      }
+    } catch {
+      // Leave malformed percent-encoding as-is
+    }
+  }
+  const pathname = segments.join("/") || "/";
+
+  const rawParams = new URLSearchParams(rawSearch);
+  const entries: Array<[string, string]> = [];
+  let hasTranslation = false;
+
+  for (const [rawKey, rawVal] of rawParams.entries()) {
+    const key = rawKey.trim();
+    if (!key) continue;
+
+    if (
+      key === "translation" ||
+      key === "fallback" ||
+      key === "source" ||
+      key === "ref_versification" ||
+      key === "target_versification"
+    ) {
+      const val = rawVal.trim().toLowerCase();
+      if (!val) continue;
+      if (key === "ref_versification" && val === "english") continue;
+      if (key === "translation") hasTranslation = true;
+      entries.push([key, val]);
+    } else if (key === "testament") {
+      const val = rawVal.replace(/\s+/g, "").toUpperCase();
+      if (!val) continue;
+      if (pathname === "/books" && val === "ALL") continue;
+      entries.push([key, val]);
+    } else if (key === "segments" || key === "words") {
+      const lower = rawVal.trim().toLowerCase();
+      if (lower === "1" || lower === "true" || lower === "yes") {
+        entries.push([key, "1"]);
+      } else if (lower === "0" || lower === "false" || lower === "no" || lower === "") {
+        continue;
+      } else {
+        entries.push([key, lower]);
+      }
+    } else if (key === "offset") {
+      const val = rawVal.trim();
+      if (val === "0" || val === "") continue;
+      entries.push([key, val]);
+    } else if (key === "ids" && pathname === "/lexicon") {
+      const normalizedIds = Array.from(
+        new Set(
+          rawVal
+            .split(",")
+            .map((part) => {
+              const trimmed = part.trim();
+              if (!trimmed) return "";
+              return normalizeLexiconId(trimmed) ?? trimmed.toUpperCase();
+            })
+            .filter(Boolean)
+        )
+      ).sort();
+      if (normalizedIds.length > 0) {
+        entries.push([key, normalizedIds.join(",")]);
+      }
+    } else if (key === "book") {
+      const val = rawVal.trim();
+      if (val) entries.push([key, val]);
+    } else {
+      entries.push([key, rawVal]);
+    }
+  }
+
+  // Explicitly normalize the default translation ("web") on endpoints where WEB is the canonical default.
+  const usesDefaultWebTranslation =
+    pathname.startsWith("/verses/") ||
+    pathname.startsWith("/chapters/") ||
+    pathname.startsWith("/cross-references/") ||
+    pathname === "/search";
+  if (usesDefaultWebTranslation && !hasTranslation) {
+    entries.push(["translation", "web"]);
+  }
+
+  if (entries.length === 0) {
+    return pathname;
+  }
+
+  entries.sort((a, b) => {
+    if (a[0] < b[0]) return -1;
+    if (a[0] > b[0]) return 1;
+    if (a[1] < b[1]) return -1;
+    if (a[1] > b[1]) return 1;
+    return 0;
+  });
+
+  const sortedParams = new URLSearchParams();
+  for (const [k, v] of entries) {
+    sortedParams.append(k, v);
+  }
+  return `${pathname}?${sortedParams.toString()}`;
+}
+
 export function classifyCacheBucket(path: string): CacheBucket | null {
-  if (path === "/translations" || path === "/books" || path.startsWith("/books?")) {
+  const qIdx = path.indexOf("?");
+  const pathname = qIdx === -1 ? path : path.slice(0, qIdx);
+  if (pathname === "/translations" || pathname === "/books") {
     return "metadata";
   }
   if (
-    path.startsWith("/cross-references/") ||
-    path.startsWith("/verses/") ||
-    path.startsWith("/chapters/") ||
-    path.startsWith("/lexicon")
+    pathname.startsWith("/cross-references/") ||
+    pathname.startsWith("/verses/") ||
+    pathname.startsWith("/chapters/") ||
+    pathname === "/lexicon" ||
+    pathname.startsWith("/lexicon/")
   ) {
     return "content";
   }
-  if (path.startsWith("/search?")) {
+  if (pathname === "/search" && qIdx !== -1) {
     return "search";
   }
   // /random and unknown paths are never cached
@@ -327,6 +597,7 @@ export const GENERIC_INVALID_RESPONSE = "Received an invalid response from Bible
 export const GENERIC_EMPTY_RESPONSE = "Received an empty response from Bible API";
 export const GENERIC_UNREACHABLE = "Unable to reach Bible API";
 export const GENERIC_TIMEOUT = "The request timed out";
+export const GENERIC_ABORTED = "The request was cancelled";
 export const GENERIC_READ_FAILED = "Failed to read API response";
 export const GENERIC_REQUEST_FAILED = "Unable to complete request";
 
@@ -509,12 +780,46 @@ interface FetchOnceOptions {
   signal?: AbortSignal;
 }
 
+interface FetchOnceOutcome<T> {
+  data: T | ApiError;
+  cacheControl?: ParsedCacheControl;
+  rawBytes?: number;
+}
+
+function isErrorWithName(err: unknown, name: string): boolean {
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    "name" in err &&
+    (err as { name?: unknown }).name === name
+  );
+}
+
+function isTimeoutError(err: unknown): boolean {
+  return isErrorWithName(err, "TimeoutError");
+}
+
+function isAbortError(err: unknown): boolean {
+  return isErrorWithName(err, "AbortError");
+}
+
+function abortedSignalError(signal?: AbortSignal): ApiError {
+  if (isTimeoutError(signal?.reason)) {
+    return { error: GENERIC_TIMEOUT, retryable: true };
+  }
+  return { error: GENERIC_ABORTED, aborted: true };
+}
+
 async function fetchOnce<T>(
   env: BibleApiEnv,
   fetchImpl: typeof fetch,
   path: string,
   options: FetchOnceOptions
-): Promise<T | ApiError> {
+): Promise<FetchOnceOutcome<T>> {
+  if (options.signal?.aborted) {
+    return { data: abortedSignalError(options.signal) };
+  }
+
   let response: Response;
 
   const trimmedClientIp = options.clientIp?.trim();
@@ -550,22 +855,26 @@ async function fetchOnce<T>(
       response = hasInit ? await fetchImpl(url, init) : await fetchImpl(url);
     }
   } catch (err) {
-    if (
-      typeof err === "object" &&
-      err !== null &&
-      "name" in err &&
-      (err as { name?: unknown }).name === "TimeoutError"
-    ) {
-      return { error: GENERIC_TIMEOUT, retryable: true };
+    if (isTimeoutError(err) || isTimeoutError(signal?.reason)) {
+      return { data: { error: GENERIC_TIMEOUT, retryable: true } };
     }
-    return { error: GENERIC_UNREACHABLE, retryable: true };
+    if (options.signal?.aborted || isAbortError(err)) {
+      return { data: { error: GENERIC_ABORTED, aborted: true } };
+    }
+    return { data: { error: GENERIC_UNREACHABLE, retryable: true } };
   }
 
   let text: string;
   try {
     text = await response.text();
-  } catch {
-    return { error: GENERIC_READ_FAILED, retryable: true };
+  } catch (err) {
+    if (isTimeoutError(err) || isTimeoutError(signal?.reason)) {
+      return { data: { error: GENERIC_TIMEOUT, retryable: true } };
+    }
+    if (options.signal?.aborted || isAbortError(err)) {
+      return { data: { error: GENERIC_ABORTED, aborted: true } };
+    }
+    return { data: { error: GENERIC_READ_FAILED, retryable: true } };
   }
 
   let body: unknown;
@@ -573,10 +882,10 @@ async function fetchOnce<T>(
     body = text ? JSON.parse(text) : null;
   } catch {
     if (response.ok) {
-      return { error: GENERIC_INVALID_RESPONSE, retryable: true };
+      return { data: { error: GENERIC_INVALID_RESPONSE, retryable: true } };
     }
     if (response.status === 429) {
-      return rateLimitErrorFromResponse(response, null, text);
+      return { data: rateLimitErrorFromResponse(response, null, text) };
     }
     // Use the same status policy for plain-text and structured HTTP errors.
     body = null;
@@ -584,25 +893,29 @@ async function fetchOnce<T>(
 
   if (!response.ok) {
     if (response.status === 429) {
-      return rateLimitErrorFromResponse(response, body, text);
+      return { data: rateLimitErrorFromResponse(response, body, text) };
     }
     const error = apiErrorFromBody(body, friendlyHttpStatusMessage(response.status));
     if (response.status === 408 || response.status >= 500) error.retryable = true;
-    return error;
+    return { data: error };
   }
 
   if (body === null) {
-    return { error: GENERIC_EMPTY_RESPONSE, retryable: true };
+    return { data: { error: GENERIC_EMPTY_RESPONSE, retryable: true } };
   }
 
   // Reject 2xx bodies with a non-string `error` field so callers do not
   // dereference `data.error` as a string. Other unexpected JSON shapes are
   // left to endpoint callers and `isApiError()`.
   if (hasMalformedErrorField(body)) {
-    return { error: GENERIC_INVALID_RESPONSE, retryable: true };
+    return { data: { error: GENERIC_INVALID_RESPONSE, retryable: true } };
   }
 
-  return body as T | ApiError;
+  return {
+    data: body as T | ApiError,
+    cacheControl: parseCacheControl(response.headers?.get("Cache-Control") ?? null),
+    rawBytes: text.length * 2,
+  };
 }
 
 export function friendlyHttpStatusMessage(status: number): string {
@@ -648,55 +961,144 @@ export function createFetchApi(
   const retryBaseDelayMs = options.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS;
   const maxRetryDelayMs = options.maxRetryDelayMs ?? DEFAULT_MAX_RETRY_DELAY_MS;
   const timeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+  const totalTimeoutMs =
+    options.totalTimeoutMs ?? Math.max(DEFAULT_TOTAL_TIMEOUT_MS, timeoutMs);
   const defaultClientIp = options.clientIp;
   const defaultSignal = options.signal;
-  const sleep =
-    options.sleep ??
-    ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const customSleep = options.sleep;
   const enableCache = options.enableCache ?? true;
   const now = options.now ?? Date.now;
 
+  const metadataTtlMs = options.cacheLimits?.metadataTtlMs ?? DEFAULT_METADATA_CACHE_TTL_MS;
+  const metadataMaxTtlMs =
+    options.cacheLimits?.metadataMaxTtlMs ??
+    Math.max(DEFAULT_METADATA_CACHE_MAX_TTL_MS, metadataTtlMs);
+  const contentTtlMs = options.cacheLimits?.contentTtlMs ?? DEFAULT_CONTENT_CACHE_TTL_MS;
+  const contentMaxTtlMs =
+    options.cacheLimits?.contentMaxTtlMs ??
+    Math.max(DEFAULT_CONTENT_CACHE_MAX_TTL_MS, contentTtlMs);
+  const searchTtlMs = options.cacheLimits?.searchTtlMs ?? DEFAULT_SEARCH_CACHE_TTL_MS;
+  const searchMaxTtlMs =
+    options.cacheLimits?.searchMaxTtlMs ??
+    Math.max(DEFAULT_SEARCH_CACHE_MAX_TTL_MS, searchTtlMs);
+
   const caches: Record<CacheBucket, BoundedLruCache> | null = enableCache
     ? {
-        metadata: new BoundedLruCache(
-          options.cacheLimits?.metadata ?? DEFAULT_METADATA_CACHE_MAX,
-          null,
-          now
-        ),
-        content: new BoundedLruCache(
-          options.cacheLimits?.content ?? DEFAULT_CONTENT_CACHE_MAX,
-          null,
-          now
-        ),
-        search: new BoundedLruCache(
-          options.cacheLimits?.search ?? DEFAULT_SEARCH_CACHE_MAX,
-          options.cacheLimits?.searchTtlMs ?? DEFAULT_SEARCH_CACHE_TTL_MS,
-          now
-        ),
+        metadata: new BoundedLruCache({
+          maxEntries: options.cacheLimits?.metadata ?? DEFAULT_METADATA_CACHE_MAX,
+          maxBytes: options.cacheLimits?.metadataMaxBytes ?? DEFAULT_METADATA_CACHE_MAX_BYTES,
+          defaultTtlMs: metadataTtlMs,
+          maxTtlMs: metadataMaxTtlMs,
+          now,
+        }),
+        content: new BoundedLruCache({
+          maxEntries: options.cacheLimits?.content ?? DEFAULT_CONTENT_CACHE_MAX,
+          maxBytes: options.cacheLimits?.contentMaxBytes ?? DEFAULT_CONTENT_CACHE_MAX_BYTES,
+          defaultTtlMs: contentTtlMs,
+          maxTtlMs: contentMaxTtlMs,
+          now,
+        }),
+        search: new BoundedLruCache({
+          maxEntries: options.cacheLimits?.search ?? DEFAULT_SEARCH_CACHE_MAX,
+          maxBytes: options.cacheLimits?.searchMaxBytes ?? DEFAULT_SEARCH_CACHE_MAX_BYTES,
+          defaultTtlMs: searchTtlMs,
+          maxTtlMs: searchMaxTtlMs,
+          now,
+        }),
       }
     : null;
 
   const inFlight = new Map<string, Promise<unknown>>();
 
+  async function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<boolean> {
+    if (signal?.aborted) return false;
+    if (!customSleep) {
+      return new Promise<boolean>((resolve) => {
+        const timer = setTimeout(() => {
+          signal?.removeEventListener("abort", onAbort);
+          resolve(!signal?.aborted);
+        }, ms);
+        const onAbort = () => {
+          clearTimeout(timer);
+          resolve(false);
+        };
+        signal?.addEventListener("abort", onAbort, { once: true });
+      });
+    }
+    if (!signal) {
+      await customSleep(ms);
+      return true;
+    }
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const onAbort = () => {
+        if (!settled) {
+          settled = true;
+          resolve(false);
+        }
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      customSleep(ms).then(
+        () => {
+          signal.removeEventListener("abort", onAbort);
+          if (!settled) {
+            settled = true;
+            resolve(!signal.aborted);
+          }
+        },
+        () => {
+          signal.removeEventListener("abort", onAbort);
+          if (!settled) {
+            settled = true;
+            resolve(false);
+          }
+        }
+      );
+    });
+  }
+
   async function fetchWithRetries<T>(
     path: string,
     requestOptions?: FetchApiRequestOptions
-  ): Promise<T | ApiError> {
+  ): Promise<FetchOnceOutcome<T>> {
     let lastRateLimitError: ApiError | undefined;
-    const fetchOptions: FetchOnceOptions = {
-      clientIp: requestOptions?.clientIp ?? defaultClientIp,
-      timeoutMs,
-      signal: requestOptions?.signal ?? defaultSignal,
-    };
+    const callerSignal = requestOptions?.signal ?? defaultSignal;
+    const clientIp = requestOptions?.clientIp ?? defaultClientIp;
+    const deadline = totalTimeoutMs > 0 ? now() + totalTimeoutMs : null;
 
     for (let attempt = 0; attempt <= maxRateLimitRetries; attempt++) {
-      const result = await fetchOnce<T>(env, fetchImpl, path, fetchOptions);
+      if (callerSignal?.aborted) {
+        return { data: abortedSignalError(callerSignal) };
+      }
+
+      let attemptTimeoutMs = timeoutMs;
+      if (deadline !== null) {
+        const remainingMs = deadline - now();
+        if (remainingMs <= 0) {
+          return {
+            data: lastRateLimitError ?? { error: GENERIC_TIMEOUT, retryable: true },
+          };
+        }
+        attemptTimeoutMs =
+          timeoutMs > 0 ? Math.min(timeoutMs, remainingMs) : remainingMs;
+      }
+
+      const outcome = await fetchOnce<T>(env, fetchImpl, path, {
+        clientIp,
+        timeoutMs: attemptTimeoutMs,
+        signal: callerSignal,
+      });
+      const result = outcome.data;
 
       if (!isApiError(result) || !isRateLimitError(result)) {
-        return result;
+        return outcome;
       }
 
       lastRateLimitError = result;
+
+      if (callerSignal?.aborted) {
+        return { data: abortedSignalError(callerSignal) };
+      }
 
       if (
         attempt >= maxRateLimitRetries ||
@@ -709,46 +1111,75 @@ export function createFetchApi(
         retryBaseDelayMs,
         maxRetryDelayMs,
       });
-      await sleep(delayMs);
+
+      if (deadline !== null) {
+        const remainingBeforeSleep = deadline - now();
+        if (remainingBeforeSleep <= delayMs) {
+          break;
+        }
+      }
+
+      const completed = await sleepWithAbort(delayMs, callerSignal);
+      if (!completed) {
+        return { data: abortedSignalError(callerSignal) };
+      }
     }
 
-    return lastRateLimitError!;
+    return { data: lastRateLimitError! };
   }
 
   return async function fetchApi<T>(
     path: string,
     requestOptions?: FetchApiRequestOptions
   ): Promise<T | ApiError> {
-    const bucket = caches ? classifyCacheBucket(path) : null;
+    const callerSignal = requestOptions?.signal ?? defaultSignal;
+    if (callerSignal?.aborted) {
+      return abortedSignalError(callerSignal);
+    }
+
+    const cacheKey = caches ? canonicalizeCacheKey(path) : path;
+    const bucket = caches ? classifyCacheBucket(cacheKey) : null;
     if (caches && bucket) {
-      const cached = caches[bucket].get(path);
+      const cached = caches[bucket].get(cacheKey);
       if (cached !== undefined) {
         return cached as T;
       }
-      const pending = inFlight.get(path);
+      const pending = inFlight.get(cacheKey);
       if (pending) {
         const shared = (await pending) as T | ApiError;
-        // Never propagate another caller's per-IP 429 or timeout error across clients.
-        if (isApiError(shared) && (shared.rateLimited || shared.error === GENERIC_TIMEOUT)) {
-          return fetchWithRetries<T>(path, requestOptions);
+        // Never propagate another caller's per-IP 429, timeout, or cancellation error across clients.
+        if (
+          isApiError(shared) &&
+          (shared.rateLimited ||
+            shared.aborted ||
+            shared.error === GENERIC_TIMEOUT ||
+            shared.error === GENERIC_ABORTED)
+        ) {
+          return (await fetchWithRetries<T>(path, requestOptions)).data;
         }
         return shared;
       }
     }
 
-    const promise = fetchWithRetries<T>(path, requestOptions).then((result) => {
-      if (caches && bucket && !isApiError(result)) {
-        caches[bucket].set(path, result);
+    const promise = fetchWithRetries<T>(path, requestOptions).then((outcome) => {
+      if (caches && bucket && !isApiError(outcome.data)) {
+        const ttlMs = caches[bucket].resolveTtlMs(outcome.cacheControl);
+        if (ttlMs !== null) {
+          caches[bucket].set(cacheKey, outcome.data, {
+            ttlMs,
+            approxValueBytes: outcome.rawBytes,
+          });
+        }
       }
-      return result;
+      return outcome.data;
     });
 
     if (caches && bucket) {
-      inFlight.set(path, promise);
+      inFlight.set(cacheKey, promise);
       try {
         return await promise;
       } finally {
-        inFlight.delete(path);
+        inFlight.delete(cacheKey);
       }
     }
 

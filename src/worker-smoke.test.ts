@@ -65,4 +65,14 @@ it("boots the local Worker and serves the advertised MCP catalog and reader", { 
   const reader = contents[0];
   assert.ok(reader && "text" in reader);
   assert.match(reader.text, /<html\b/i);
+
+  const healthRes = await fetch(new URL("/health", base), {
+    signal: AbortSignal.any([t.signal, AbortSignal.timeout(5_000)]),
+  });
+  assert.ok(healthRes.status === 200 || healthRes.status === 503);
+  assert.equal(healthRes.headers.get("Cache-Control"), "no-store");
+  assert.equal(healthRes.headers.get("X-Content-Type-Options"), "nosniff");
+  const healthBody = (await healthRes.json()) as { status: string; version: string };
+  assert.equal(healthBody.status, healthRes.status === 200 ? "ok" : "degraded");
+  assert.equal(typeof healthBody.version, "string");
 });

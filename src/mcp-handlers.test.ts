@@ -764,20 +764,45 @@ describe("MCP translation support", () => {
 });
 
 describe("isChapterReference", () => {
-  it("recognizes single chapter references and rejects verse, comma-list, and invalid inputs", () => {
+  it("recognizes single chapter references and treats single-chapter books (including Jude 1 and PS2) consistently as verse references", () => {
     assert.deepEqual(isChapterReference("Genesis 1"), { isChapter: true, book: "Genesis", chapter: 1 });
     assert.deepEqual(isChapterReference("1 John 3"), { isChapter: true, book: "1 John", chapter: 3 });
     assert.deepEqual(isChapterReference("  Psalm 23  "), { isChapter: true, book: "Psalm", chapter: 23 });
-    assert.deepEqual(isChapterReference("Jude 1"), { isChapter: true, book: "Jude", chapter: 1 });
+    assert.deepEqual(isChapterReference("Jude 1"), { isChapter: false });
     assert.deepEqual(isChapterReference("Jude 5"), { isChapter: false });
+    assert.deepEqual(isChapterReference("Philemon 1"), { isChapter: false });
     assert.deepEqual(isChapterReference("Philemon 6"), { isChapter: false });
+    assert.deepEqual(isChapterReference("2 John 1"), { isChapter: false });
     assert.deepEqual(isChapterReference("3 John 4"), { isChapter: false });
+    assert.deepEqual(isChapterReference("Obadiah 1"), { isChapter: false });
     assert.deepEqual(isChapterReference("Obadiah 3"), { isChapter: false });
+    assert.deepEqual(isChapterReference("PS2 1"), { isChapter: false });
+    assert.deepEqual(isChapterReference("PS2 5"), { isChapter: false });
+    assert.deepEqual(isChapterReference("Psalm 151 1"), { isChapter: false });
     assert.deepEqual(isChapterReference("Psalm 23, 24"), { isChapter: false });
     assert.deepEqual(isChapterReference("Romans 14:14, 22-23"), { isChapter: false });
     assert.deepEqual(isChapterReference("John 3:16"), { isChapter: false });
     assert.deepEqual(isChapterReference("Genesis 0"), { isChapter: false });
     assert.deepEqual(isChapterReference("Genesis"), { isChapter: false });
+  });
+
+  it("routes single-chapter book references like 'Jude 1' and 'PS2 1' through /verses in both read_bible and get_verse", async () => {
+    const { fetchApi, requestedPaths } = createRouteMockFetchApi((path) => {
+      if (path.startsWith("/verses/")) return MOCK_WEB_VERSE_RESPONSE;
+      return "NOT_FOUND";
+    });
+    const server = createServer(fetchApi);
+
+    for (const ref of ["Jude 1", "PS2 1"]) {
+      const readRes = await callMcpTool(server, "read_bible", { reference: ref });
+      const verseRes = await callMcpTool(server, "get_verse", { reference: ref });
+      assert.equal(readRes.isError, undefined);
+      assert.equal(verseRes.isError, undefined);
+    }
+
+    assert.equal(requestedPaths.length, 4);
+    assert.ok(requestedPaths.every((p) => p.startsWith("/verses/")));
+    assert.ok(!requestedPaths.some((p) => p.startsWith("/chapters/")));
   });
 
   it("routes comma-separated chapter lists in read_bible through /verses instead of /chapters", async () => {
@@ -920,6 +945,82 @@ describe("MCP tool annotations, new tools, prompts, and resources", () => {
       (missing.content as Array<{ type: string; text: string }>)[0].text,
       /Could not find lexicon entry: G99999/
     );
+  });
+
+  it("lookup_lexicon normalizes zero-padded IDs before deduplicating, validates invalid IDs, and enforces the 50-ID cap across combined id + ids", async () => {
+    const g25 = {
+      strong: "G25",
+      lemma: "ἀγαπάω",
+      language: "grc",
+      transliteration: "agapaō",
+      gloss: "to love",
+    };
+    const h7225 = {
+      strong: "H7225",
+      lemma: "רֵאשִׁית",
+      language: "he",
+      transliteration: "reshit",
+      gloss: "first",
+    };
+
+    const { fetchApi, requestedPaths } = createRouteMockFetchApi((path) => {
+      if (path === "/lexicon/G25") return g25;
+      if (path.startsWith("/lexicon?ids=")) {
+        return { entries: { G25: g25, H7225: h7225 } };
+      }
+      return "NOT_FOUND";
+    });
+    const server = createServer(fetchApi);
+
+    // ["g0025", "G25"] deduplicates to single "G25" and does not falsely report "Not found: G0025"
+    const dedupSingle = await callMcpTool(server, "lookup_lexicon", {
+      ids: ["g0025", "G25"],
+    });
+    assert.equal(dedupSingle.isError, undefined);
+    const dedupText = (dedupSingle.content as Array<{ type: string; text: string }>)[0].text;
+    assert.match(dedupText, /G25 — ἀγαπάω/);
+    assert.doesNotMatch(dedupText, /Not found/);
+    assert.deepEqual(requestedPaths, ["/lexicon/G25"]);
+
+    // Batch with zero-padded IDs normalizes before request and compares normalized keys cleanly
+    const paddedBatch = await callMcpTool(server, "lookup_lexicon", {
+      id: " g0025 ",
+      ids: ["G25", "h07225"],
+    });
+    assert.equal(paddedBatch.isError, undefined);
+    const paddedText = (paddedBatch.content as Array<{ type: string; text: string }>)[0].text;
+    assert.match(paddedText, /G25 — ἀγαπάω/);
+    assert.match(paddedText, /H7225 — רֵאשִׁית/);
+    assert.doesNotMatch(paddedText, /Not found/);
+    assert.equal(requestedPaths[1], "/lexicon?ids=G25%2CH7225");
+
+    const pathsBeforeInvalid = requestedPaths.length;
+
+    // Invalid IDs rejected cleanly without calling upstream
+    for (const args of [
+      { id: "not-an-id" },
+      { id: "G0" },
+      { ids: ["G25", "X123"] },
+      { ids: ["   "] },
+    ]) {
+      const invalidRes = await callMcpTool(server, "lookup_lexicon", args);
+      assert.equal(invalidRes.isError, true, `expected validation error for ${JSON.stringify(args)}`);
+      const text = (invalidRes.content as Array<{ type: string; text: string }>)[0].text;
+      assert.match(text, /Invalid Strong's lexicon ID/);
+    }
+
+    // Combined id + 50 distinct ids = 51 unique IDs -> rejected without calling upstream
+    const fiftyIds = Array.from({ length: 50 }, (_, i) => `G${i + 2}`);
+    const overCap = await callMcpTool(server, "lookup_lexicon", {
+      id: "G1",
+      ids: fiftyIds,
+    });
+    assert.equal(overCap.isError, true);
+    assert.match(
+      (overCap.content as Array<{ type: string; text: string }>)[0].text,
+      /Too many lexicon IDs \(51\)\. Maximum is 50/
+    );
+    assert.equal(requestedPaths.length, pathsBeforeInvalid);
   });
 
   it("get_chapter forwards words=1 when include_words is true and renders cross-testament navigation", async () => {
