@@ -6,6 +6,7 @@ import {
   type FetchApi,
 } from "./api-client.ts";
 import { createServer, SERVER_VERSION } from "./mcp-server.ts";
+import { countJsonRpcMessages, rateLimitKeyForIp, readBodyCapped } from "./request-guards.ts";
 
 export interface Env extends BibleApiEnv {
   MCP_RATE_LIMITER?: RateLimit;
@@ -17,6 +18,10 @@ const MAX_RATE_LIMIT_UA_LENGTH = 64;
 const HEALTH_CHECK_TIMEOUT_MS = 3_000;
 const HEALTH_CHECK_CACHE_TTL_MS = 10_000;
 const MAX_CACHED_URL_HANDLERS = 8;
+/** Tool calls are small JSON documents; anything larger is not a legitimate MCP message. */
+const MAX_MCP_BODY_BYTES = 256 * 1024;
+/** JSON-RPC batches are accepted for older clients, but each message is charged to the limiter. */
+const MAX_MCP_BATCH_MESSAGES = 10;
 
 // =============================================================================
 // Favicon SVG - Simple book icon
@@ -84,7 +89,7 @@ function getClientIp(request?: Request): string | undefined {
  */
 function getRateLimitKey(request: Request): string {
   const ip = getClientIp(request);
-  if (ip) return ip;
+  if (ip) return rateLimitKeyForIp(ip);
   const rawUa = request.headers.get("user-agent")?.trim() ?? "";
   const normalizedUa = rawUa
     .toLowerCase()
@@ -94,16 +99,29 @@ function getRateLimitKey(request: Request): string {
   return `missing-ip:${normalizedUa || "unknown"}`;
 }
 
+/**
+ * Charge `units` requests against the caller's bucket. A JSON-RPC batch passes its
+ * extra messages here so that N tool calls in one POST cost the same as N POSTs.
+ */
 async function checkEdgeRateLimit(
   request: Request,
-  env: Env
+  env: Env,
+  units = 1
 ): Promise<Response | null> {
-  if (!env.MCP_RATE_LIMITER || request.method === "OPTIONS") {
+  const limiter = env.MCP_RATE_LIMITER;
+  if (!limiter || request.method === "OPTIONS" || units < 1) {
     return null;
   }
   const key = getRateLimitKey(request);
   try {
-    const { success } = await env.MCP_RATE_LIMITER.limit({ key });
+    let success = true;
+    for (let i = 0; i < units; i++) {
+      const outcome = await limiter.limit({ key });
+      if (!outcome.success) {
+        success = false;
+        break;
+      }
+    }
     if (!success) {
       return new Response(
         JSON.stringify({
@@ -127,6 +145,20 @@ async function checkEdgeRateLimit(
     console.error("MCP rate limiter error:", err);
   }
   return null;
+}
+
+function mcpRequestError(status: number, message: string): Response {
+  return new Response(
+    JSON.stringify({ jsonrpc: "2.0", error: { code: -32600, message }, id: null }),
+    {
+      status,
+      headers: {
+        "Content-Type": "application/json",
+        "Cache-Control": "no-store",
+        "Access-Control-Allow-Origin": "*",
+      },
+    }
+  );
 }
 
 function withSecurityHeaders(response: Response): Response {
@@ -447,7 +479,36 @@ async function handleRequest(
       return rateLimited;
     }
 
-    return getMcpHandler(env)(request, env, ctx);
+    if (request.method !== "POST") {
+      return getMcpHandler(env)(request, env, ctx);
+    }
+
+    const bodyText = await readBodyCapped(request, MAX_MCP_BODY_BYTES);
+    if (bodyText === null) {
+      return mcpRequestError(413, "Request body too large");
+    }
+    const messages = countJsonRpcMessages(bodyText);
+    if (messages > MAX_MCP_BATCH_MESSAGES) {
+      return mcpRequestError(
+        400,
+        `Invalid Request: Batch must not exceed ${MAX_MCP_BATCH_MESSAGES} messages`
+      );
+    }
+    // The first message was charged above; charge the rest of a batch here.
+    const batchRateLimited = await checkEdgeRateLimit(request, env, messages - 1);
+    if (batchRateLimited) {
+      return batchRateLimited;
+    }
+
+    const forwardedHeaders = new Headers(request.headers);
+    forwardedHeaders.delete("content-length");
+    const forwarded = new Request(request.url, {
+      method: request.method,
+      headers: forwardedHeaders,
+      body: bodyText,
+      signal: request.signal,
+    });
+    return getMcpHandler(env)(forwarded, env, ctx);
   }
 
   // Redirect common variations to the right place

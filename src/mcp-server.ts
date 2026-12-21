@@ -178,10 +178,17 @@ const BIBLE_READER_CSP = {
   ],
 };
 
+/** Upper bounds for free-text inputs; twenty comma-separated reference segments fit in 500. */
+const REFERENCE_MAX_LENGTH = 500;
+const BOOK_MAX_LENGTH = 64;
+const TRANSLATION_ID_MAX_LENGTH = 32;
+const LEXICON_ID_MAX_LENGTH = 32;
+const TOPIC_MAX_LENGTH = 200;
+
 const translationSchema = z
   .preprocess(
     (val) => (typeof val === "string" ? val.trim().toLowerCase() : val),
-    z.string().optional()
+    z.string().max(TRANSLATION_ID_MAX_LENGTH).optional()
   )
   .describe(TRANSLATION_DESCRIPTION);
 
@@ -241,6 +248,7 @@ const GET_CROSS_REFERENCES_SCHEMA = {
   reference: z
     .string()
     .min(1)
+    .max(REFERENCE_MAX_LENGTH)
     .describe(
       "Single verse in English versification by default (e.g., 'John 3:16', 'Psalm 51:1', 'Jude 5'). Pass ref_versification='wlc' when supplying a Masoretic Hebrew (WLC) reference."
     ),
@@ -266,6 +274,7 @@ const GET_VERSE_SCHEMA = {
   reference: z
     .string()
     .min(1)
+    .max(REFERENCE_MAX_LENGTH)
     .describe(
       "Bible reference (e.g., 'John 3:16', 'Psalm 23', 'Romans 8:28-39', 'Romans 14:14, 22-23')"
     ),
@@ -278,8 +287,9 @@ const GET_CHAPTER_SCHEMA = {
   book: z
     .string()
     .min(1)
+    .max(BOOK_MAX_LENGTH)
     .describe("Book name, abbreviation, or ID (e.g., 'Genesis', 'Gen', 'GEN')"),
-  chapter: z.number().int().positive().describe("Chapter number (1-indexed integer)"),
+  chapter: z.number().int().positive().max(200).describe("Chapter number (1-indexed integer)"),
   translation: translationSchema,
   include_words: includeWordsSchema,
   include_footnotes: includeFootnotesSchema,
@@ -289,12 +299,13 @@ const COMPARE_TRANSLATIONS_SCHEMA = {
   reference: z
     .string()
     .min(1)
+    .max(REFERENCE_MAX_LENGTH)
     .describe("Bible reference to compare (e.g., 'John 3:16', 'Romans 8:28-30', 'Psalm 23:1')"),
   translations: z
     .array(
       z.preprocess(
         (val) => (typeof val === "string" ? val.trim().toLowerCase() : val),
-        z.string().min(1)
+        z.string().min(1).max(TRANSLATION_ID_MAX_LENGTH)
       )
     )
     .min(COMPARE_MIN_TRANSLATIONS)
@@ -318,6 +329,7 @@ const SEARCH_BIBLE_SCHEMA = {
     .describe("Search term or phrase (English, Hebrew, or Greek; max 500 characters)"),
   book: z
     .string()
+    .max(BOOK_MAX_LENGTH)
     .optional()
     .describe("Filter by book code (e.g., 'GEN', 'ROM', 'PSA')"),
   testament: searchTestamentSchema,
@@ -344,10 +356,11 @@ const LOOKUP_LEXICON_SCHEMA = {
   id: z
     .string()
     .min(1)
+    .max(LEXICON_ID_MAX_LENGTH)
     .optional()
     .describe("Single Strong's lexicon ID (e.g., 'G25', 'G2316', 'H7225', 'H1254A')"),
   ids: z
-    .array(z.string().min(1))
+    .array(z.string().min(1).max(LEXICON_ID_MAX_LENGTH))
     .min(1)
     .max(LOOKUP_LEXICON_MAX_IDS)
     .optional()
@@ -368,7 +381,7 @@ const occurrencesTranslationSchema = z
       const trimmed = val.trim().toLowerCase();
       return trimmed === "" ? undefined : trimmed;
     },
-    z.string().optional()
+    z.string().max(TRANSLATION_ID_MAX_LENGTH).optional()
   )
   .describe(
     "Display translation ID for verse text (default: 'bsb' — Berean Standard Bible). Accepts 'bsb', 'msb', 'web', 'kjv', 'brenton', 'wlc', 'lxx', 'tcgnt', 'sblgnt', or any available translation from list_translations"
@@ -391,6 +404,7 @@ const FIND_WORD_OCCURRENCES_SCHEMA = {
   id: z
     .string()
     .min(1)
+    .max(LEXICON_ID_MAX_LENGTH)
     .describe("Strong's lexicon ID (e.g., 'G25', 'G2316', 'H7225', 'H1254A')"),
   translation: occurrencesTranslationSchema,
   source: lexiconSourceSchema,
@@ -401,7 +415,7 @@ const FIND_WORD_OCCURRENCES_SCHEMA = {
         const trimmed = val.trim();
         return trimmed === "" ? undefined : trimmed;
       },
-      z.string().optional()
+      z.string().max(BOOK_MAX_LENGTH).optional()
     )
     .describe(
       "Optional book name, abbreviation, or ID to narrow results (e.g., 'John', 'JHN', 'Romans', 'ROM')"
@@ -432,6 +446,7 @@ const GET_RANDOM_VERSE_SCHEMA = {
   translation: translationSchema,
   book: z
     .string()
+    .max(BOOK_MAX_LENGTH)
     .optional()
     .describe("Filter by book code (e.g., 'PSA', 'PRO', 'ROM')"),
   testament: testamentFilterSchema,
@@ -441,6 +456,7 @@ const READ_BIBLE_SCHEMA = {
   reference: z
     .string()
     .min(1)
+    .max(REFERENCE_MAX_LENGTH)
     .describe(
       "Bible reference - verse (John 3:16), range (Romans 8:28-39), chapter (Genesis 1), or comma-separated (Romans 14:14, 22-23)"
     ),
@@ -455,12 +471,14 @@ const DAILY_VERSE_PROMPT_SCHEMA = {
 const STUDY_PASSAGE_PROMPT_SCHEMA = {
   reference: z
     .string()
+    .min(1)
+    .max(REFERENCE_MAX_LENGTH)
     .describe("Bible reference (e.g., 'Romans 8:28-39', 'Psalm 23')"),
   translation: translationSchema,
 };
 
 const TOPICAL_SEARCH_PROMPT_SCHEMA = {
-  topic: z.string().describe("Topic to search (e.g., 'forgiveness', 'faith', 'love')"),
+  topic: z.string().max(TOPIC_MAX_LENGTH).describe("Topic to search (e.g., 'forgiveness', 'faith', 'love')"),
   testament: testamentFilterSchema,
   translation: translationSchema,
 };
