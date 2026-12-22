@@ -6,7 +6,7 @@
  * Do not add runtime imports or environment-specific dependencies to this file.
  */
 
-export const SCRIPTURE_CONTRACTS_VERSION = "2026-12-21.4";
+export const SCRIPTURE_CONTRACTS_VERSION = "2026-12-22.1";
 
 // ---------------------------------------------------------------------------
 // Shared Pagination, Batching & Validation Constants
@@ -467,6 +467,11 @@ export interface SearchApiResponse {
   /** True when more than `total` verses match; only the first 1,000 can be paged through. */
   total_capped: boolean;
   results: SearchResult[];
+  /**
+   * With `suggest=1` and no matches: up to three respelled queries that do match in the same
+   * translation and scope, closest first. Empty when no word looks misspelled or the check failed.
+   */
+  suggestions?: string[];
 }
 
 /** Lean search response when `include_total=0` skips the FTS count query. */
