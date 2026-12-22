@@ -29,7 +29,7 @@ import {
 
 describe("scripture-contracts canonical parity", () => {
   it("exports version and shared pagination/batching constants", () => {
-    assert.equal(SCRIPTURE_CONTRACTS_VERSION, "2026-12-21.4");
+    assert.equal(SCRIPTURE_CONTRACTS_VERSION, "2026-12-22.1");
     assert.equal(CONCORDANCE_DEFAULT_LIMIT, 25);
     assert.equal(CONCORDANCE_MAX_LIMIT, 50);
     assert.equal(CONCORDANCE_MAX_OFFSET, 975);
