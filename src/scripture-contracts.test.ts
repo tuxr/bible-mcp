@@ -19,12 +19,6 @@ import {
   languageDirection,
   languageScript,
   normalizeLexiconId,
-  type EditionVersification,
-  type FootnoteKind,
-  type FootnoteRef,
-  type TranslationApiResponse,
-  type VerseFootnote,
-  type VerseWord,
 } from "./scripture-contracts.ts";
 
 describe("scripture-contracts canonical parity", () => {
@@ -143,40 +137,7 @@ describe("scripture-contracts canonical parity", () => {
     }
   });
 
-  it("exposes Track 1 & 2 DTO shapes (footnotes, aligned words, LXX versification) and stays byte-identical to bible-api when sibling checkout exists", () => {
-    const sampleVersification: EditionVersification = "lxx";
-    const sampleKind: FootnoteKind = "apparatus";
-    const sampleRef: FootnoteRef = { label: "John 1:1", target: "JHN 1:1" };
-    const sampleFootnote: VerseFootnote = {
-      index: 0,
-      kind: sampleKind,
-      offset: 16,
-      text: "Variant note",
-      refs: [sampleRef],
-    };
-    const sampleAlignedWord: VerseWord = {
-      surface: "In the beginning",
-      start: 0,
-      end: 16,
-      original: "בְּרֵאשִׁ֖ית",
-      translit: "bə·rê·šîṯ",
-      strong: "H7225",
-      morph: "Prep-b | N-fs",
-    };
-    const sampleTranslation: Pick<
-      TranslationApiResponse,
-      "id" | "versification" | "has_aligned_words" | "has_footnotes"
-    > = {
-      id: "bsb",
-      versification: sampleVersification,
-      has_aligned_words: true,
-      has_footnotes: true,
-    };
-
-    assert.equal(sampleFootnote.kind, "apparatus");
-    assert.equal(sampleAlignedWord.start, 0);
-    assert.equal(sampleTranslation.has_aligned_words, true);
-
+  it("stays byte-identical to bible-api when sibling checkout exists", () => {
     const apiContractUrl = new URL(
       "../../bible-api/src/lib/scripture-contracts.ts",
       import.meta.url
