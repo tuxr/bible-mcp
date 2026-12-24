@@ -6,7 +6,6 @@ import {
   buildLexiconOccurrencesPath,
   canonicalizeCacheKey,
   classifyCacheBucket,
-  computeRetryDelayMs,
   createFetchApi,
   DEFAULT_CONTENT_CACHE_MAX_TTL_MS,
   DEFAULT_CONTENT_CACHE_TTL_MS,
@@ -25,18 +24,17 @@ import {
   GENERIC_TIMEOUT,
   GENERIC_UNREACHABLE,
   GENERIC_UNAVAILABLE,
-  getApiErrorHttpStatus,
   getCrossReferences,
   getLexiconOccurrences,
   isApiError,
-  isRateLimitError,
-  normalizeLexiconId,
   parseCacheControl,
   parseRetryAfter,
   shouldRetryRateLimit,
-  type CrossReferencesResponse,
-  type LexiconOccurrencesResponse,
 } from "./api-client.ts";
+import type {
+  CrossReferencesApiResponse,
+  LexiconOccurrencesApiResponse,
+} from "./scripture-contracts.ts";
 import { createTestFetchApi, mockResponse } from "./test-helpers.ts";
 
 describe("isApiError", () => {
@@ -94,13 +92,6 @@ describe("formatRateLimitMessage", () => {
       formatRateLimitMessage("too many requests", 10),
       "Rate limit exceeded. Please try again in 10 seconds. (too many requests)"
     );
-  });
-});
-
-describe("isRateLimitError", () => {
-  it("detects rate-limited API errors", () => {
-    assert.equal(isRateLimitError({ error: "Rate limit exceeded", rateLimited: true }), true);
-    assert.equal(isRateLimitError({ error: "not found" }), false);
   });
 });
 
@@ -293,7 +284,6 @@ describe("friendlyHttpStatusMessage", () => {
     [403, "Access denied"],
     [404, GENERIC_NOT_FOUND],
     [408, "The request timed out"],
-    [429, "Rate limit exceeded. Please try again later."],
     [500, GENERIC_UNAVAILABLE],
     [502, GENERIC_UNAVAILABLE],
     [503, GENERIC_UNAVAILABLE],
@@ -416,38 +406,6 @@ describe("apiErrorFromBody", () => {
     assert.deepEqual(apiErrorFromBody({ error: 123 }, "fallback"), {
       error: "fallback",
     });
-  });
-});
-
-describe("computeRetryDelayMs", () => {
-  it("uses Retry-After seconds converted to milliseconds", () => {
-    assert.equal(computeRetryDelayMs(3, 0), 3000);
-  });
-
-  it("caps Retry-After delay at maxRetryDelayMs", () => {
-    assert.equal(
-      computeRetryDelayMs(120, 0, { maxRetryDelayMs: 5000 }),
-      5000
-    );
-  });
-
-  it("treats zero Retry-After as immediate retry", () => {
-    assert.equal(computeRetryDelayMs(0, 0), 0);
-  });
-
-  it("uses exponential backoff when Retry-After is absent", () => {
-    assert.equal(
-      computeRetryDelayMs(undefined, 0, { retryBaseDelayMs: 500 }),
-      500
-    );
-    assert.equal(
-      computeRetryDelayMs(undefined, 1, { retryBaseDelayMs: 500 }),
-      1000
-    );
-    assert.equal(
-      computeRetryDelayMs(undefined, 2, { retryBaseDelayMs: 500, maxRetryDelayMs: 1200 }),
-      1200
-    );
   });
 });
 
@@ -1243,7 +1201,7 @@ describe("createFetchApi client IP forwarding and upstream timeout", () => {
       async () => {
         throw new Error("public fetch should not be used");
       },
-      { clientIp: "198.51.100.1" },
+      {},
       {
         BIBLE_API: {
           fetch: async (_input: RequestInfo | URL, init?: RequestInit) => {
@@ -1259,7 +1217,7 @@ describe("createFetchApi client IP forwarding and upstream timeout", () => {
       }
     );
 
-    await fetchApi("/random");
+    await fetchApi("/random", { clientIp: "198.51.100.1" });
     await fetchApi("/random", { clientIp: "203.0.113.9" });
 
     assert.deepEqual(receivedHeaders, ["198.51.100.1", "203.0.113.9"]);
@@ -1276,11 +1234,10 @@ describe("createFetchApi client IP forwarding and upstream timeout", () => {
           statusText: "OK",
           body: '{"ok":true}',
         });
-      },
-      { clientIp: "   " }
+      }
     );
 
-    await fetchApi("/random");
+    await fetchApi("/random", { clientIp: "   " });
     assert.equal(sawHeader, false);
   });
 
@@ -1351,8 +1308,8 @@ describe("createFetchApi client IP forwarding and upstream timeout", () => {
   });
 });
 
-describe("normalizeLexiconId and getLexiconOccurrences", () => {
-  const sampleOccurrences: LexiconOccurrencesResponse = {
+describe("getLexiconOccurrences", () => {
+  const sampleOccurrences: LexiconOccurrencesApiResponse = {
     entry: {
       strong: "G25",
       lemma: "ἀγαπάω",
@@ -1387,23 +1344,6 @@ describe("normalizeLexiconId and getLexiconOccurrences", () => {
     ],
     attribution: "STEPBible TAGNT (CC BY 4.0) · SBLGNT (CC BY 4.0)",
   };
-
-  it("normalizes valid Strong's IDs and rejects invalid inputs", () => {
-    assert.equal(normalizeLexiconId("G25"), "G25");
-    assert.equal(normalizeLexiconId(" g0025 "), "G25");
-    assert.equal(normalizeLexiconId("h07225"), "H7225");
-    assert.equal(normalizeLexiconId("h1254a"), "H1254A");
-    assert.equal(normalizeLexiconId("h1254f"), "H1254F");
-    assert.equal(normalizeLexiconId("h1254g"), undefined);
-    assert.equal(normalizeLexiconId("h1254z"), undefined);
-    assert.equal(normalizeLexiconId(""), undefined);
-    assert.equal(normalizeLexiconId("   "), undefined);
-    assert.equal(normalizeLexiconId("G0"), undefined);
-    assert.equal(normalizeLexiconId("H0000"), undefined);
-    assert.equal(normalizeLexiconId("X123"), undefined);
-    assert.equal(normalizeLexiconId("G25A"), undefined);
-    assert.equal(normalizeLexiconId("not-an-id"), undefined);
-  });
 
   it("builds canonical occurrence paths and classifies them into the content cache bucket", () => {
     assert.equal(
@@ -1444,10 +1384,9 @@ describe("normalizeLexiconId and getLexiconOccurrences", () => {
     );
 
     const result = await getLexiconOccurrences(
-      fetchApi,
+      (path, opts) => fetchApi(path, { ...opts, clientIp: "198.51.100.77" }),
       "g25",
-      { translation: "bsb", source: "sblgnt", book: "John", limit: 20, offset: 0 },
-      "198.51.100.77"
+      { translation: "bsb", source: "sblgnt", book: "John", limit: 20, offset: 0 }
     );
 
     assert.deepEqual(result, sampleOccurrences);
@@ -1559,14 +1498,25 @@ describe("buildCrossReferencesPath and getCrossReferences", () => {
   });
 
   it("fetches cross-references via getCrossReferences and forwards clientIp", async () => {
-    const sampleResponse: CrossReferencesResponse = {
+    const sampleResponse: CrossReferencesApiResponse = {
       reference: "John 3:16",
+      book: "JHN",
+      book_name: "John",
+      chapter: 3,
+      verse: 16,
       translation: "sblgnt",
       limit: 5,
       offset: 5,
       has_more: true,
+      attribution: [],
       references: [
         {
+          book: "GEN",
+          book_name: "Genesis",
+          chapter: 22,
+          verse_start: 2,
+          verse_end: 2,
+          votes: 1,
           reference: "Genesis 22:2",
           text: "Take your son...",
           text_translation: "bsb",
@@ -1593,10 +1543,9 @@ describe("buildCrossReferencesPath and getCrossReferences", () => {
     );
 
     const result = await getCrossReferences(
-      fetchApi,
+      (path, opts) => fetchApi(path, { ...opts, clientIp: "203.0.113.10" }),
       "John 3:16",
-      { translation: "sblgnt", limit: 5, offset: 5 },
-      "203.0.113.10"
+      { translation: "sblgnt", limit: 5, offset: 5 }
     );
 
     assert.deepEqual(result, sampleResponse);
@@ -1985,10 +1934,6 @@ describe("Phase 1 M1: Cache-Control respect, bounded TTLs, byte-size eviction, a
       fetchApi("/verses/Genesis%201:1"),
     ]);
     assert.deepEqual(badTranslation, { error: "Invalid parameter" });
-    assert.equal(
-      isApiError(badTranslation) ? getApiErrorHttpStatus(badTranslation) : undefined,
-      400
-    );
     assert.deepEqual(goodVerse, { reference: "John 3:16" });
 
     // footnotes=1 and footnotes=0 stay strictly separated from omitted footnotes

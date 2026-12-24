@@ -11,13 +11,11 @@ import {
 } from "@modelcontextprotocol/ext-apps/server";
 import {
   formatToolError,
-  getApiErrorHttpStatus,
   getCrossReferences,
   getLexiconOccurrences,
   isApiError as isError,
-  type CrossReferencesResponse,
+  TESTAMENT_LABELS,
   type FetchApi,
-  type LexiconOccurrencesResponse,
 } from "./api-client.ts";
 import { BIBLE_READER_HTML } from "./bible-reader-html.ts";
 import {
@@ -30,12 +28,20 @@ import {
   CROSS_REF_MAX_OFFSET,
   SINGLE_CHAPTER_BOOK_IDS,
   normalizeLexiconId,
+  type Attribution,
+  type BookApiResponse,
+  type ChapterApiResponse,
+  type CompareTranslationVerses,
   type CompareVersesApiResponse,
+  type CrossReferencesApiResponse,
+  type LexiconApiResponse,
   type LexiconEntry,
-  type TextDirection,
+  type LexiconEntryApiResponse,
+  type LexiconOccurrencesApiResponse,
+  type SearchApiResponse,
   type TranslationApiResponse,
   type VerseFootnote,
-  type VerseSegment,
+  type VersesApiResponse,
   type VerseWord,
   type WordPart,
 } from "./scripture-contracts.ts";
@@ -46,92 +52,6 @@ import {
 } from "./translation-utils.ts";
 
 // =============================================================================
-// Types
-// =============================================================================
-
-interface Translation {
-  id: string;
-  name: string;
-  language?: string;
-  direction?: TextDirection;
-  script?: string;
-}
-
-interface AttributionEntry {
-  id?: string;
-  name: string;
-  license?: string;
-  url?: string;
-}
-
-interface SingleLexiconResponse extends LexiconEntry {
-  attribution?: AttributionEntry[];
-}
-
-interface BatchLexiconResponse {
-  entries: Record<string, LexiconEntry>;
-  attribution?: AttributionEntry[];
-}
-
-interface Verse {
-  book: string;
-  book_name: string;
-  chapter: number;
-  verse: number;
-  text: string;
-  segments?: VerseSegment[];
-  words?: VerseWord[];
-  footnotes?: VerseFootnote[];
-  reference?: string;
-}
-
-interface VerseResponse {
-  reference: string;
-  translation: Translation;
-  verses: Verse[];
-  text: string;
-  lexicon?: Record<string, LexiconEntry>;
-  attribution?: AttributionEntry[];
-}
-
-interface SearchResponse {
-  query: string;
-  translation: string;
-  total: number;
-  total_capped?: boolean;
-  results: Verse[];
-}
-
-interface Book {
-  id: string;
-  name: string;
-  testament: string;
-  chapters: number;
-  aliases?: string[];
-}
-
-interface TranslationInfo
-  extends Partial<Omit<TranslationApiResponse, "id" | "name" | "language">> {
-  id: string;
-  name: string;
-  language: string;
-}
-
-interface ChapterResponse {
-  book: { id: string; name: string; testament: "OT" | "NT" | "AP" };
-  chapter: number;
-  translation: Translation;
-  verses: Array<Pick<Verse, "verse" | "text" | "segments" | "words" | "footnotes">>;
-  verse_count: number;
-  lexicon?: Record<string, LexiconEntry>;
-  attribution?: AttributionEntry[];
-  navigation: {
-    previous: { book: string; chapter: number; testament: "OT" | "NT" | "AP" } | null;
-    next: { book: string; chapter: number; testament: "OT" | "NT" | "AP" } | null;
-  };
-}
-
-// =============================================================================
 // Module-level Constants, Schemas & Tool Metadata (allocated once per isolate)
 // =============================================================================
 
@@ -140,12 +60,6 @@ export const BIBLE_READER_RESOURCE_URI = "ui://bible/reader.html";
 
 export const TRANSLATION_DESCRIPTION =
   "Translation ID: 'web' (World English Bible, default; OT/NT/AP), 'kjv' (King James Version; OT/NT/AP), 'bsb' (Berean Standard Bible, 66-book canon; aligned English-to-original words & footnotes), 'msb' (Majority Standard Bible, 66-book canon; Byzantine/Majority Text NT), 'brenton' (Brenton's English Septuagint; OT/AP only, LXX versification), 'wlc' (Westminster Leningrad Codex — Hebrew Old Testament only; NT references return no results), 'lxx' (Greek Septuagint; OT/AP only, LXX versification), 'tcgnt' (Text-Critical Greek NT — NT only), 'sblgnt' (SBL Greek NT — NT only), or any available translation from list_translations";
-
-const TESTAMENT_LABELS: Record<string, string> = {
-  OT: "Old Testament",
-  NT: "New Testament",
-  AP: "Apocrypha",
-};
 
 const TESTAMENT_HEADERS: Record<string, string> = {
   OT: "📜 OLD TESTAMENT",
@@ -184,6 +98,11 @@ const BOOK_MAX_LENGTH = 64;
 const TRANSLATION_ID_MAX_LENGTH = 32;
 const LEXICON_ID_MAX_LENGTH = 32;
 const TOPIC_MAX_LENGTH = 200;
+
+/** Trim and lower-case a string input, treating a blank one as omitted. */
+function normalizeOptionalId(val: unknown): unknown {
+  return typeof val === "string" ? val.trim().toLowerCase() || undefined : val;
+}
 
 const translationSchema = z
   .preprocess(
@@ -233,11 +152,7 @@ const includeFootnotesSchema = z
 
 const refVersificationSchema = z
   .preprocess(
-    (val) => {
-      if (typeof val !== "string") return val;
-      const trimmed = val.trim().toLowerCase();
-      return trimmed === "" ? undefined : trimmed;
-    },
+    normalizeOptionalId,
     z.enum(["english", "wlc"]).optional()
   )
   .describe(
@@ -369,18 +284,11 @@ const LOOKUP_LEXICON_SCHEMA = {
 
 const OCCURRENCES_DEFAULT_TRANSLATION = "bsb";
 const OCCURRENCES_DEFAULT_LIMIT = 20;
-const OCCURRENCES_MAX_LIMIT = CONCORDANCE_MAX_LIMIT;
-const OCCURRENCES_MAX_OFFSET = CONCORDANCE_MAX_OFFSET;
-const OCCURRENCES_RESULT_WINDOW = CONCORDANCE_MAX_WINDOW;
 const OCCURRENCES_TOP_BOOKS_LIMIT = 8;
 
 const occurrencesTranslationSchema = z
   .preprocess(
-    (val) => {
-      if (typeof val !== "string") return val;
-      const trimmed = val.trim().toLowerCase();
-      return trimmed === "" ? undefined : trimmed;
-    },
+    normalizeOptionalId,
     z.string().max(TRANSLATION_ID_MAX_LENGTH).optional()
   )
   .describe(
@@ -389,11 +297,7 @@ const occurrencesTranslationSchema = z
 
 const lexiconSourceSchema = z
   .preprocess(
-    (val) => {
-      if (typeof val !== "string") return val;
-      const trimmed = val.trim().toLowerCase();
-      return trimmed === "" ? undefined : trimmed;
-    },
+    normalizeOptionalId,
     z.enum(["wlc", "sblgnt", "tcgnt"]).optional()
   )
   .describe(
@@ -410,11 +314,7 @@ const FIND_WORD_OCCURRENCES_SCHEMA = {
   source: lexiconSourceSchema,
   book: z
     .preprocess(
-      (val) => {
-        if (typeof val !== "string") return val;
-        const trimmed = val.trim();
-        return trimmed === "" ? undefined : trimmed;
-      },
+      (val) => (typeof val === "string" ? val.trim() || undefined : val),
       z.string().max(BOOK_MAX_LENGTH).optional()
     )
     .describe(
@@ -424,14 +324,14 @@ const FIND_WORD_OCCURRENCES_SCHEMA = {
     .number()
     .int()
     .min(1)
-    .max(OCCURRENCES_MAX_LIMIT)
+    .max(CONCORDANCE_MAX_LIMIT)
     .optional()
     .describe("Max verses to return per page (1-50, default: 20)"),
   offset: z
     .number()
     .int()
     .min(0)
-    .max(OCCURRENCES_MAX_OFFSET)
+    .max(CONCORDANCE_MAX_OFFSET)
     .optional()
     .describe(
       "Number of matching verses to skip for pagination (0-975, offset + limit <= 1000, default: 0)"
@@ -485,10 +385,6 @@ const TOPICAL_SEARCH_PROMPT_SCHEMA = {
 
 const DEFAULT_COMPARE_TRANSLATIONS = ["bsb", "web", "kjv"] as const;
 
-// =============================================================================
-// Helpers
-// =============================================================================
-
 const SINGLE_CHAPTER_BOOK_KEYS = new Set([
   ...Array.from(SINGLE_CHAPTER_BOOK_IDS, (id) => id.toLowerCase()),
   "obadiah", "obad", "ob",
@@ -503,14 +399,6 @@ const SINGLE_CHAPTER_BOOK_KEYS = new Set([
   "belandthedragon",
   "psalm151", "psalms151", "ps151", "addps",
 ]);
-
-function isCompareVersesResponse(data: unknown): data is CompareVersesApiResponse {
-  return (
-    typeof data === "object" &&
-    data !== null &&
-    Array.isArray((data as { translations?: unknown }).translations)
-  );
-}
 
 /**
  * Detect whether a reference is a single chapter reference (e.g., "Genesis 1",
@@ -552,7 +440,7 @@ function pluralize(count: number, singular: string, plural = `${singular}s`): st
   return count === 1 ? singular : plural;
 }
 
-function formatLexiconOccurrences(data: LexiconOccurrencesResponse): string {
+function formatLexiconOccurrences(data: LexiconOccurrencesApiResponse): string {
   const { entry } = data;
   const translit = entry.transliteration ? ` (${entry.transliteration})` : "";
   const lines: string[] = [`### ${entry.strong} — ${entry.lemma}${translit}`];
@@ -650,10 +538,10 @@ function formatLexiconOccurrences(data: LexiconOccurrencesResponse): string {
     const end = data.offset + data.occurrences.length;
     let footer = `Showing ${start}–${end} of ${totalMatching} ${pluralize(totalMatching, "verse")}`;
     if (end < totalMatching) {
-      if (end < OCCURRENCES_RESULT_WINDOW) {
+      if (end < CONCORDANCE_MAX_WINDOW) {
         footer += ` (use \`offset: ${end}\` for more)`;
       } else {
-        footer += ` (pagination window capped at ${OCCURRENCES_RESULT_WINDOW}; pass \`book\` to narrow results)`;
+        footer += ` (pagination window capped at ${CONCORDANCE_MAX_WINDOW}; pass \`book\` to narrow results)`;
       }
     }
     lines.push("", footer);
@@ -775,8 +663,46 @@ function formatLexiconSummaryLines(lexicon: Record<string, LexiconEntry>): strin
   return lines;
 }
 
+/** Query string shared by get_verse and get_chapter, including the leading "?". */
+function wordStudyQuery(
+  translation: string | undefined,
+  includeWords: boolean | undefined,
+  includeFootnotes: boolean | undefined
+): string {
+  const params = new URLSearchParams();
+  if (translation) params.set("translation", translation);
+  if (includeWords) params.set("words", "1");
+  if (includeFootnotes) params.set("footnotes", "1");
+  const query = params.toString();
+  return query ? `?${query}` : "";
+}
+
+/** Footnotes, lexicon summary and sources below the text of get_verse and get_chapter. */
+function formatStudyFooter<V extends { footnotes?: VerseFootnote[] }>(
+  data: { verses: V[]; lexicon?: Record<string, LexiconEntry>; attribution?: Attribution[] },
+  refLabel: (verse: V) => string,
+  includeWords: boolean | undefined,
+  includeFootnotes: boolean | undefined
+): string[] {
+  const lines: string[] = [];
+  if (includeFootnotes) {
+    const footnoteLines = formatFootnotesSection(
+      data.verses.map((v) => ({ refLabel: refLabel(v), footnotes: v.footnotes }))
+    );
+    if (footnoteLines.length > 0) lines.push("", ...footnoteLines);
+  }
+  if (includeWords && data.lexicon) {
+    const lexiconLines = formatLexiconSummaryLines(data.lexicon);
+    if (lexiconLines.length > 0) lines.push("", ...lexiconLines);
+  }
+  if (includeWords && data.attribution && data.attribution.length > 0) {
+    lines.push("", `Sources: ${data.attribution.map((a) => a.name).join("; ")}`);
+  }
+  return lines;
+}
+
 function formatCrossReferences(
-  data: CrossReferencesResponse,
+  data: CrossReferencesApiResponse,
   requestedOffset = 0
 ): string {
   const effectiveOffset = data.offset ?? requestedOffset;
@@ -844,8 +770,32 @@ function formatCrossReferences(
   return lines.join("\n");
 }
 
+/** Editions in the order requested, each with its text or the reason it is unavailable. */
+function formatComparison(
+  reference: string,
+  requested: string[],
+  entries: Array<
+    Pick<CompareTranslationVerses, "id" | "name" | "text" | "available" | "error">
+  >,
+  unknownErrors: Map<string, string>
+): string {
+  const byId = new Map(entries.map((entry) => [entry.id.toLowerCase(), entry]));
+  const lines = [`📖 ${reference} — Translation Comparison`, ""];
+  for (const tid of requested) {
+    const entry = byId.get(tid);
+    if (entry?.available) {
+      lines.push(`• ${entry.id.toUpperCase()} (${entry.name})`, entry.text, "");
+    } else {
+      const reason =
+        unknownErrors.get(tid) ?? (entry?.error || "Not available for this passage");
+      lines.push(`• ${tid.toUpperCase()}: Unavailable (${reason})`, "");
+    }
+  }
+  return lines.join("\n").trim();
+}
+
 export interface CreateServerOptions {
-  /** Optional fire-and-forget telemetry hook for each MCP tool invocation (no PII). */
+  /** Optional fire-and-forget telemetry hook for each MCP tool invocation (no PII). Must not throw. */
   onToolCall?: (toolName: string, status: "ok" | "error", durationMs: number) => void;
 }
 
@@ -876,20 +826,13 @@ export function createServer(fetchApi: FetchApi, options?: CreateServerOptions) 
           status = "error";
           throw err;
         } finally {
-          try {
-            onToolCall(name, status, Math.max(0, Date.now() - startedAt));
-          } catch {
-            // Analytics must never fail a tool call
-          }
+          onToolCall(name, status, Math.max(0, Date.now() - startedAt));
         }
       }) as typeof cb;
       return originalRegisterTool(name, config, wrappedCb);
     }) as typeof server.registerTool;
   }
 
-  // ===========================================================================
-  // TOOL: Get Cross-References
-  // ===========================================================================
   server.registerTool(
     "get_cross_references",
     {
@@ -930,14 +873,9 @@ Supports comma-separated references with context inheritance:
       annotations: READ_ONLY_IDEMPOTENT_ANNOTATIONS,
     },
     async ({ reference, translation, include_words, include_footnotes }) => {
-      const params = new URLSearchParams();
-      if (translation) params.set("translation", translation);
-      if (include_words) params.set("words", "1");
-      if (include_footnotes) params.set("footnotes", "1");
-
-      const query = params.toString();
-      const path = `/verses/${encodeURIComponent(reference)}${query ? `?${query}` : ""}`;
-      const data = await fetchApi<VerseResponse>(path);
+      const query = wordStudyQuery(translation, include_words, include_footnotes);
+      const path = `/verses/${encodeURIComponent(reference)}${query}`;
+      const data = await fetchApi<VersesApiResponse>(path);
 
       if (isError(data)) {
         return formatToolError(data, { reference });
@@ -967,36 +905,19 @@ Supports comma-separated references with context inheritance:
         }
       }
 
-      if (include_footnotes) {
-        const footnoteLines = formatFootnotesSection(
-          data.verses.map((v) => ({
-            refLabel: `${v.book_name} ${v.chapter}:${v.verse}`,
-            footnotes: v.footnotes,
-          }))
-        );
-        if (footnoteLines.length > 0) {
-          lines.push("", ...footnoteLines);
-        }
-      }
-
-      if (include_words && data.lexicon) {
-        const lexiconLines = formatLexiconSummaryLines(data.lexicon);
-        if (lexiconLines.length > 0) {
-          lines.push("", ...lexiconLines);
-        }
-      }
-
-      if (include_words && data.attribution && data.attribution.length > 0) {
-        lines.push("", `Sources: ${data.attribution.map((a) => a.name).join("; ")}`);
-      }
+      lines.push(
+        ...formatStudyFooter(
+          data,
+          (v) => `${v.book_name} ${v.chapter}:${v.verse}`,
+          include_words,
+          include_footnotes
+        )
+      );
 
       return { content: [{ type: "text", text: lines.join("\n") }] };
     }
   );
 
-  // ===========================================================================
-  // TOOL: Get Chapter
-  // ===========================================================================
   server.registerTool(
     "get_chapter",
     {
@@ -1008,14 +929,9 @@ Examples: ("Genesis", 1), ("PSA", 23), ("Genesis", 1, translation="bsb", include
       annotations: READ_ONLY_IDEMPOTENT_ANNOTATIONS,
     },
     async ({ book, chapter, translation, include_words, include_footnotes }) => {
-      const params = new URLSearchParams();
-      if (translation) params.set("translation", translation);
-      if (include_words) params.set("words", "1");
-      if (include_footnotes) params.set("footnotes", "1");
-
-      const query = params.toString();
-      const path = `/chapters/${encodeURIComponent(book)}/${chapter}${query ? `?${query}` : ""}`;
-      const data = await fetchApi<ChapterResponse>(path);
+      const query = wordStudyQuery(translation, include_words, include_footnotes);
+      const path = `/chapters/${encodeURIComponent(book)}/${chapter}${query}`;
+      const data = await fetchApi<ChapterApiResponse>(path);
 
       if (isError(data)) {
         return formatToolError(data, { book, chapter });
@@ -1050,28 +966,9 @@ Examples: ("Genesis", 1), ("PSA", 23), ("Genesis", 1, translation="bsb", include
         ...verseLines,
       ];
 
-      if (include_footnotes) {
-        const footnoteLines = formatFootnotesSection(
-          data.verses.map((v) => ({
-            refLabel: `v.${v.verse}`,
-            footnotes: v.footnotes,
-          }))
-        );
-        if (footnoteLines.length > 0) {
-          lines.push("", ...footnoteLines);
-        }
-      }
-
-      if (include_words && data.lexicon) {
-        const lexiconLines = formatLexiconSummaryLines(data.lexicon);
-        if (lexiconLines.length > 0) {
-          lines.push("", ...lexiconLines);
-        }
-      }
-
-      if (include_words && data.attribution && data.attribution.length > 0) {
-        lines.push("", `Sources: ${data.attribution.map((a) => a.name).join("; ")}`);
-      }
+      lines.push(
+        ...formatStudyFooter(data, (v) => `v.${v.verse}`, include_words, include_footnotes)
+      );
 
       lines.push(
         "",
@@ -1082,9 +979,6 @@ Examples: ("Genesis", 1), ("PSA", 23), ("Genesis", 1, translation="bsb", include
     }
   );
 
-  // ===========================================================================
-  // TOOL: Compare Translations
-  // ===========================================================================
   server.registerTool(
     "compare_translations",
     {
@@ -1108,20 +1002,14 @@ Examples: ("John 3:16", ["bsb", "msb", "web", "sblgnt"]), ("Isaiah 7:14", ["bsb"
       const encodedRef = encodeURIComponent(reference);
       const unknownErrors = new Map<string, string>();
       let remaining = [...requested];
-      let legacyFallback = false;
 
       // Retry only when the batch endpoint reports a specific unknown translation ID (404),
       // shrinking `remaining` strictly on every step so the loop is bounded by requested.length.
       while (remaining.length >= COMPARE_MIN_TRANSLATIONS) {
         const batchPath = `/verses/${encodedRef}?translations=${remaining.map(encodeURIComponent).join(",")}`;
-        const batchData = await fetchApi<CompareVersesApiResponse | VerseResponse>(batchPath);
+        const batchData = await fetchApi<CompareVersesApiResponse>(batchPath);
 
         if (!isError(batchData)) {
-          if (!isCompareVersesResponse(batchData)) {
-            legacyFallback = true;
-            break;
-          }
-
           const availableEntries = batchData.translations.filter((t) => t.available);
           if (availableEntries.length === 0) {
             const firstErr = batchData.translations.find((t) => t.error)?.error;
@@ -1131,37 +1019,17 @@ Examples: ("John 3:16", ["bsb", "msb", "web", "sblgnt"]), ("Isaiah 7:14", ["bsb"
             );
           }
 
-          const byId = new Map(
-            batchData.translations.map((entry) => [entry.id.toLowerCase(), entry])
+          const text = formatComparison(
+            batchData.reference,
+            requested,
+            batchData.translations,
+            unknownErrors
           );
-          const lines = [`📖 ${batchData.reference} — Translation Comparison`, ""];
-          for (const tid of requested) {
-            const unknownReason = unknownErrors.get(tid);
-            if (unknownReason !== undefined) {
-              lines.push(`• ${tid.toUpperCase()}: Unavailable (${unknownReason})`);
-              lines.push("");
-              continue;
-            }
-            const entry = byId.get(tid);
-            if (!entry || !entry.available) {
-              const reason = entry?.error || "Not available for this passage";
-              lines.push(`• ${tid.toUpperCase()}: Unavailable (${reason})`);
-              lines.push("");
-            } else {
-              lines.push(`• ${entry.id.toUpperCase()} (${entry.name})`);
-              lines.push(entry.text ?? "");
-              lines.push("");
-            }
-          }
-
-          return { content: [{ type: "text", text: lines.join("\n").trim() }] };
+          return { content: [{ type: "text", text }] };
         }
 
-        const httpStatus = getApiErrorHttpStatus(batchData);
-        const unknownMatch =
-          httpStatus === 404 || httpStatus === undefined
-            ? batchData.error.match(/Translation not found:\s*([^\s,]+)/i)
-            : null;
+        // Anchored, because a 400 can quote the same phrase from the caller's reference.
+        const unknownMatch = batchData.error.match(/^Translation not found:\s*([^\s,]+)/i);
         const missingId = unknownMatch?.[1]?.replace(/[.,;:!?]+$/, "").toLowerCase();
 
         if (missingId && remaining.includes(missingId)) {
@@ -1175,79 +1043,32 @@ Examples: ("John 3:16", ["bsb", "msb", "web", "sblgnt"]), ("Isaiah 7:14", ["bsb"
         return formatToolError(batchData, { reference });
       }
 
-      if (!legacyFallback) {
-        if (remaining.length === 1) {
-          const validId = remaining[0];
-          const params = new URLSearchParams({ translation: validId });
-          const singleData = await fetchApi<VerseResponse>(
-            `/verses/${encodedRef}?${params.toString()}`
-          );
-          if (isError(singleData)) {
-            return formatToolError(singleData, { reference });
-          }
-
-          const lines = [`📖 ${singleData.reference} — Translation Comparison`, ""];
-          for (const tid of requested) {
-            if (tid === validId) {
-              lines.push(`• ${singleData.translation.id.toUpperCase()} (${singleData.translation.name})`);
-              lines.push(singleData.text ?? "");
-              lines.push("");
-            } else {
-              const reason = unknownErrors.get(tid) ?? "Not available for this passage";
-              lines.push(`• ${tid.toUpperCase()}: Unavailable (${reason})`);
-              lines.push("");
-            }
-          }
-          return { content: [{ type: "text", text: lines.join("\n").trim() }] };
+      if (remaining.length === 1) {
+        const params = new URLSearchParams({ translation: remaining[0] });
+        const singleData = await fetchApi<VersesApiResponse>(
+          `/verses/${encodedRef}?${params.toString()}`
+        );
+        if (isError(singleData)) {
+          return formatToolError(singleData, { reference });
         }
 
-        const firstUnknown = unknownErrors.values().next().value;
-        return formatToolError(
-          { error: firstUnknown ?? `Could not find passage: ${reference}` },
-          { reference }
+        const text = formatComparison(
+          singleData.reference,
+          requested,
+          [{ ...singleData.translation, text: singleData.text, available: true }],
+          unknownErrors
         );
+        return { content: [{ type: "text", text }] };
       }
 
-      // Legacy fallback: only reached when an older upstream ignored ?translations=
-      // and returned a 200 single-translation response without a `translations` array.
-      const results = await Promise.all(
-        requested.map(async (tid) => {
-          const params = new URLSearchParams({ translation: tid });
-          const data = await fetchApi<VerseResponse>(`/verses/${encodedRef}?${params.toString()}`);
-          return { tid, data };
-        })
+      const firstUnknown = unknownErrors.values().next().value;
+      return formatToolError(
+        { error: firstUnknown ?? `Could not find passage: ${reference}` },
+        { reference }
       );
-
-      const successes = results.filter((r) => !isError(r.data));
-      if (successes.length === 0) {
-        const firstErr = results[0].data;
-        return formatToolError(
-          isError(firstErr) ? firstErr : { error: `Could not find passage: ${reference}` },
-          { reference }
-        );
-      }
-
-      const canonicalRef = (successes[0].data as VerseResponse).reference;
-      const lines = [`📖 ${canonicalRef} — Translation Comparison`, ""];
-
-      for (const { tid, data } of results) {
-        if (isError(data)) {
-          lines.push(`• ${tid.toUpperCase()}: Unavailable (${data.error})`);
-          lines.push("");
-        } else {
-          lines.push(`• ${data.translation.id.toUpperCase()} (${data.translation.name})`);
-          lines.push(data.text ?? "");
-          lines.push("");
-        }
-      }
-
-      return { content: [{ type: "text", text: lines.join("\n").trim() }] };
     }
   );
 
-  // ===========================================================================
-  // TOOL: Search Bible
-  // ===========================================================================
   server.registerTool(
     "search_bible",
     {
@@ -1261,11 +1082,6 @@ Examples: "love", "faith" in Romans, "peace" in OT,NT, "wisdom" in OT,AP (brento
     async ({ query, book, testament, limit, offset, translation }) => {
       if (query.trim().length === 0) {
         return formatToolError({ error: "Search query must not be empty." });
-      }
-      if (query.length > SEARCH_MAX_QUERY_LENGTH) {
-        return formatToolError({
-          error: `Query too long (max ${SEARCH_MAX_QUERY_LENGTH} characters).`,
-        });
       }
 
       const effectiveLimit = limit ?? SEARCH_DEFAULT_LIMIT;
@@ -1283,7 +1099,7 @@ Examples: "love", "faith" in Romans, "peace" in OT,NT, "wisdom" in OT,AP (brento
       if (offset !== undefined) params.set("offset", String(offset));
       if (translation) params.set("translation", translation);
 
-      const data = await fetchApi<SearchResponse>(`/search?${params.toString()}`);
+      const data = await fetchApi<SearchApiResponse>(`/search?${params.toString()}`);
 
       if (isError(data)) {
         return formatToolError(data, { query });
@@ -1311,9 +1127,6 @@ Examples: "love", "faith" in Romans, "peace" in OT,NT, "wisdom" in OT,AP (brento
     }
   );
 
-  // ===========================================================================
-  // TOOL: Lookup Lexicon
-  // ===========================================================================
   server.registerTool(
     "lookup_lexicon",
     {
@@ -1366,7 +1179,7 @@ Examples: id="G25", id="H7225", ids=["G25", "G2316", "G2889"]`,
 
       if (normalized.length === 1) {
         const singleId = normalized[0];
-        const data = await fetchApi<SingleLexiconResponse>(
+        const data = await fetchApi<LexiconEntryApiResponse>(
           `/lexicon/${encodeURIComponent(singleId)}`
         );
         if (isError(data)) {
@@ -1384,7 +1197,7 @@ Examples: id="G25", id="H7225", ids=["G25", "G2316", "G2889"]`,
       }
 
       const params = new URLSearchParams({ ids: normalized.join(",") });
-      const data = await fetchApi<BatchLexiconResponse>(`/lexicon?${params.toString()}`);
+      const data = await fetchApi<LexiconApiResponse>(`/lexicon?${params.toString()}`);
       if (isError(data)) {
         return formatToolError(data, { lexiconId: normalized.join(", ") });
       }
@@ -1428,9 +1241,6 @@ Examples: id="G25", id="H7225", ids=["G25", "G2316", "G2889"]`,
     }
   );
 
-  // ===========================================================================
-  // TOOL: Find Word Occurrences
-  // ===========================================================================
   server.registerTool(
     "find_word_occurrences",
     {
@@ -1451,9 +1261,9 @@ Examples: id="G25", id="G25" book="John", id="H7225" translation="web" source="w
 
       const effectiveLimit = limit ?? OCCURRENCES_DEFAULT_LIMIT;
       const effectiveOffset = offset ?? 0;
-      if (effectiveOffset + effectiveLimit > OCCURRENCES_RESULT_WINDOW) {
+      if (effectiveOffset + effectiveLimit > CONCORDANCE_MAX_WINDOW) {
         return formatToolError({
-          error: `offset + limit must not exceed ${OCCURRENCES_RESULT_WINDOW} (got offset=${effectiveOffset}, limit=${effectiveLimit}).`,
+          error: `offset + limit must not exceed ${CONCORDANCE_MAX_WINDOW} (got offset=${effectiveOffset}, limit=${effectiveLimit}).`,
         });
       }
 
@@ -1473,9 +1283,6 @@ Examples: id="G25", id="G25" book="John", id="H7225" translation="web" source="w
     }
   );
 
-  // ===========================================================================
-  // TOOL: List Books
-  // ===========================================================================
   server.registerTool(
     "list_books",
     {
@@ -1491,7 +1298,7 @@ Examples: id="G25", id="G25" book="John", id="H7225" translation="web" source="w
         testament && testament !== "ALL" && !isMultiTestament
           ? `?testament=${testament}`
           : "";
-      const rawData = await fetchApi<Book[]>(`/books${params}`);
+      const rawData = await fetchApi<BookApiResponse[]>(`/books${params}`);
 
       if (isError(rawData)) {
         return formatToolError(
@@ -1507,7 +1314,7 @@ Examples: id="G25", id="G25" book="John", id="H7225" translation="web" source="w
         ? rawData.filter((book) => allowedTestaments.has(book.testament))
         : rawData;
 
-      const grouped: Record<string, Book[]> = {};
+      const grouped: Record<string, BookApiResponse[]> = {};
       for (const book of data) {
         if (!grouped[book.testament]) grouped[book.testament] = [];
         grouped[book.testament].push(book);
@@ -1538,9 +1345,6 @@ Examples: id="G25", id="G25" book="John", id="H7225" translation="web" source="w
     }
   );
 
-  // ===========================================================================
-  // TOOL: List Translations
-  // ===========================================================================
   server.registerTool(
     "list_translations",
     {
@@ -1551,7 +1355,7 @@ Examples: id="G25", id="G25" book="John", id="H7225" translation="web" source="w
       annotations: READ_ONLY_IDEMPOTENT_ANNOTATIONS,
     },
     async () => {
-      const data = await fetchApi<TranslationInfo[]>("/translations");
+      const data = await fetchApi<TranslationApiResponse[]>("/translations");
 
       if (isError(data)) {
         return formatToolError(data);
@@ -1614,9 +1418,6 @@ Examples: id="G25", id="G25" book="John", id="H7225" translation="web" source="w
     }
   );
 
-  // ===========================================================================
-  // TOOL: Get Random Verse
-  // ===========================================================================
   server.registerTool(
     "get_random_verse",
     {
@@ -1634,7 +1435,7 @@ Filters: book="PSA" (Psalms only), testament="NT" (New Testament only)`,
       if (testament) params.set("testament", testament);
 
       const query = params.toString();
-      const data = await fetchApi<VerseResponse>(`/random${query ? `?${query}` : ""}`);
+      const data = await fetchApi<VersesApiResponse>(`/random${query ? `?${query}` : ""}`);
 
       if (isError(data)) {
         return formatToolError(data, { book, testament });
@@ -1653,9 +1454,6 @@ Filters: book="PSA" (Psalms only), testament="NT" (New Testament only)`,
     }
   );
 
-  // ===========================================================================
-  // PROMPT: Daily Verse
-  // ===========================================================================
   server.registerPrompt(
     "daily-verse",
     {
@@ -1664,14 +1462,7 @@ Filters: book="PSA" (Psalms only), testament="NT" (New Testament only)`,
       argsSchema: DAILY_VERSE_PROMPT_SCHEMA,
     },
     ({ testament, translation }): GetPromptResult => {
-      const testamentText =
-        testament === "OT"
-          ? " from the Old Testament"
-          : testament === "NT"
-            ? " from the New Testament"
-            : testament === "AP"
-              ? " from the Apocrypha"
-              : "";
+      const testamentText = testament ? ` from the ${TESTAMENT_LABELS[testament]}` : "";
       const translationText = translation ? ` in ${translation.toUpperCase()}` : "";
 
       return {
@@ -1693,9 +1484,6 @@ Please:
     }
   );
 
-  // ===========================================================================
-  // PROMPT: Study Passage
-  // ===========================================================================
   server.registerPrompt(
     "study-passage",
     {
@@ -1723,9 +1511,6 @@ Please:
     })
   );
 
-  // ===========================================================================
-  // PROMPT: Topical Search
-  // ===========================================================================
   server.registerPrompt(
     "topical-search",
     {
@@ -1734,14 +1519,7 @@ Please:
       argsSchema: TOPICAL_SEARCH_PROMPT_SCHEMA,
     },
     ({ topic, testament, translation }): GetPromptResult => {
-      const testamentText =
-        testament === "OT"
-          ? " in the Old Testament"
-          : testament === "NT"
-            ? " in the New Testament"
-            : testament === "AP"
-              ? " in the Apocrypha"
-              : "";
+      const testamentText = testament ? ` in the ${TESTAMENT_LABELS[testament]}` : "";
       const translationText = translation
         ? ` using the ${translation.toUpperCase()} translation`
         : "";
@@ -1766,9 +1544,6 @@ Please:
     }
   );
 
-  // ===========================================================================
-  // MCP APP: Interactive Bible Reader
-  // ===========================================================================
   registerAppTool(
     server,
     "read_bible",
@@ -1796,7 +1571,7 @@ Supports: verses ("John 3:16"), ranges ("Romans 8:28-39"), chapters ("Genesis 1"
 
       if (chapterInfo.isChapter && chapterInfo.book && chapterInfo.chapter) {
         const path = `/chapters/${encodeURIComponent(chapterInfo.book)}/${chapterInfo.chapter}?${params.toString()}`;
-        const data = await fetchApi<ChapterResponse>(path);
+        const data = await fetchApi<ChapterApiResponse>(path);
 
         if (isError(data)) {
           return formatToolError(
@@ -1830,7 +1605,7 @@ Supports: verses ("John 3:16"), ranges ("Romans 8:28-39"), chapters ("Genesis 1"
         };
       } else {
         const path = `/verses/${encodeURIComponent(reference)}?${params.toString()}`;
-        const data = await fetchApi<VerseResponse>(path);
+        const data = await fetchApi<VersesApiResponse>(path);
 
         if (isError(data)) {
           return formatToolError(data, { reference }, { includeStructuredContent: true });
