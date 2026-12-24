@@ -10,9 +10,9 @@ that any part of it needs.
 
 | Level | What | Who reviews |
 |---|---|---|
-| Low | Docs and comments, except tool descriptions | One independent reviewer |
+| Low | Docs and comments, except tool descriptions, and local development settings that do not reach the deployed app | One independent reviewer |
 | Normal | Everything else | Two independent reviewers |
-| High | Rate limits, input limits, authentication, deploy settings and CI | Two independent reviewers, and the owner approves the merge |
+| High | Rate limits, input limits, access to the private scripture service, deploy settings and CI | Two independent reviewers, and the owner approves the merge |
 
 An independent reviewer did not write the change and starts from the diff, not from
 the author's conclusions. An agent's approval never replaces the owner's.
