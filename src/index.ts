@@ -17,15 +17,11 @@ const MCP_RATE_LIMIT_PERIOD_SECONDS = 60;
 const MAX_RATE_LIMIT_UA_LENGTH = 64;
 const HEALTH_CHECK_TIMEOUT_MS = 3_000;
 const HEALTH_CHECK_CACHE_TTL_MS = 10_000;
-const MAX_CACHED_URL_HANDLERS = 8;
 /** Tool calls are small JSON documents; anything larger is not a legitimate MCP message. */
 const MAX_MCP_BODY_BYTES = 256 * 1024;
 /** JSON-RPC batches are accepted for older clients, but each message is charged to the limiter. */
 const MAX_MCP_BATCH_MESSAGES = 10;
 
-// =============================================================================
-// Favicon SVG - Simple book icon
-// =============================================================================
 const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
   <rect width="64" height="64" rx="12" fill="#1a1a2e"/>
   <g fill="#e6edf3">
@@ -38,9 +34,6 @@ const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"
   </g>
 </svg>`;
 
-// =============================================================================
-// Server Info JSON (pre-serialized once per isolate for GET /)
-// =============================================================================
 const SERVER_INFO = {
   name: "Lucet Bible MCP",
   version: SERVER_VERSION,
@@ -175,7 +168,8 @@ function withSecurityHeaders(response: Response): Response {
 // Stabilized Stateless MCP Handler cache
 // Keys on WeakMap<Fetcher> first so distinct mock/class Fetchers stay isolated,
 // with a native workerd Fetcher singleton fallback if workerd constructs fresh
-// wrapper instances per request, and a bounded URL Map for BIBLE_API_URL mode.
+// wrapper instances per request, and a URL Map for BIBLE_API_URL mode. That URL is
+// configuration, never request data, so the Map does not need a size limit.
 // =============================================================================
 const mcpHandlerByBinding = new WeakMap<
   Fetcher,
@@ -286,12 +280,6 @@ function getMcpHandler(env: Env): StatelessMcpHandler {
   const normalizedUrl = (env.BIBLE_API_URL || DEFAULT_BIBLE_API_URL).replace(/\/+$/, "");
   let cached = mcpHandlerByUrl.get(normalizedUrl);
   if (!cached) {
-    if (mcpHandlerByUrl.size >= MAX_CACHED_URL_HANDLERS) {
-      const oldestKey = mcpHandlerByUrl.keys().next().value;
-      if (oldestKey !== undefined) {
-        mcpHandlerByUrl.delete(oldestKey);
-      }
-    }
     const analyticsRef: { current?: AnalyticsEngineDataset } = { current: env.ANALYTICS };
     cached = {
       handler: buildStatelessHandler({ BIBLE_API_URL: normalizedUrl }, analyticsRef),
@@ -336,12 +324,6 @@ function getHealthProbeState(env: Env): HealthProbeState {
   const normalizedUrl = (env.BIBLE_API_URL || DEFAULT_BIBLE_API_URL).replace(/\/+$/, "");
   let state = healthStateByUrl.get(normalizedUrl);
   if (!state) {
-    if (healthStateByUrl.size >= MAX_CACHED_URL_HANDLERS) {
-      const oldestKey = healthStateByUrl.keys().next().value;
-      if (oldestKey !== undefined) {
-        healthStateByUrl.delete(oldestKey);
-      }
-    }
     state = {};
     healthStateByUrl.set(normalizedUrl, state);
   }
@@ -359,29 +341,19 @@ async function probeUpstreamHealth(env: Env): Promise<boolean> {
   }
 
   const probe = (async () => {
-    const signal =
-      typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
-        ? AbortSignal.timeout(HEALTH_CHECK_TIMEOUT_MS)
-        : undefined;
-    const init: RequestInit | undefined = signal ? { signal } : undefined;
-
+    const init: RequestInit = { signal: AbortSignal.timeout(HEALTH_CHECK_TIMEOUT_MS) };
     let upstreamOk = false;
     try {
       let response: Response;
       if (env.BIBLE_API) {
-        response = init
-          ? await env.BIBLE_API.fetch("https://internal/v1/health", init)
-          : await env.BIBLE_API.fetch("https://internal/v1/health");
+        response = await env.BIBLE_API.fetch("https://internal/v1/health", init);
       } else {
         const baseUrl = (env.BIBLE_API_URL || DEFAULT_BIBLE_API_URL).replace(/\/+$/, "");
-        const healthUrl = `${baseUrl}/v1/health`;
-        response = init ? await fetch(healthUrl, init) : await fetch(healthUrl);
+        response = await fetch(`${baseUrl}/v1/health`, init);
       }
       upstreamOk = response.ok;
       // Drain/cancel body to avoid holding open sockets in workerd
-      if (response.body && typeof response.body.cancel === "function") {
-        await response.body.cancel().catch(() => {});
-      }
+      await response.body?.cancel().catch(() => {});
     } catch {
       upstreamOk = false;
     }
@@ -447,12 +419,10 @@ async function handleRequest(
   const url = new URL(request.url);
   const path = url.pathname;
 
-  // Health check
   if (path === "/health") {
     return handleHealthCheck(request, env);
   }
 
-  // Favicon
   if (path === "/favicon.svg" || path === "/favicon.ico") {
     return new Response(FAVICON_SVG, {
       headers: {
@@ -462,7 +432,6 @@ async function handleRequest(
     });
   }
 
-  // Server info at root
   if (path === "/" || path === "") {
     return new Response(SERVER_INFO_JSON, {
       headers: {
@@ -526,9 +495,6 @@ async function handleRequest(
   });
 }
 
-// =============================================================================
-// Export Handler
-// =============================================================================
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const response = await handleRequest(request, env, ctx);
