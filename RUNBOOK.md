@@ -44,7 +44,8 @@ the transport is up. Use an actual lookup to verify the backend.
 ## Ship and verify
 
 1. Merge the reviewed PR after local checks pass. Workers Builds deploys
-   `main`. Use `npm run deploy` only for an intentional manual deployment.
+   `main`. It skips a merge that changes only `*.md` files or `docs/`.
+   Use `npm run deploy` only for an intentional manual deployment.
 2. In the Cloudflare dashboard, confirm the new `bible-mcp` deployment
    and check sampled logs and metrics. Compare `GET /` with the expected
    [metadata](src/index.ts). A cached version string alone cannot identify
