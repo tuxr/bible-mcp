@@ -8,7 +8,8 @@ repository.
 ## Workflow
 
 - Use a feature branch and reviewed PR. Merging to `main` deploys the Worker. See [the runbook](RUNBOOK.md) for release checks.
-- Use Node 22.13+ and `npm ci`. Run `npm run typecheck` and `npm test`. The tests start an isolated local Worker and need no upstream credentials.
+- Review and describe pull requests as [REVIEW.md](REVIEW.md) says. It sets the risk levels and when the owner must approve.
+- Use Node 22.19+ and `npm ci`. Run `npm run typecheck` and `npm test`. The tests start an isolated local Worker and need no upstream credentials.
 - For a single suite use `node --experimental-strip-types --test src/mcp-handlers.test.ts`. For packaging changes also run `npx wrangler deploy --dry-run --env ""`.
 - For interactive testing use [local setup](README.md#develop-locally). Keep the API on port 8787 and MCP on 8792.
 
@@ -19,4 +20,6 @@ repository.
 - Use `src/api-client.ts` for transport, timeouts, retries and caching. Keep the binding first. Bound caches and retries, skip random results and errors, and respect rate limits.
 - Keep discovery, [README](README.md), [public guide](docs/index.html), [plugin skill](skills/scripture-lookup/SKILL.md) and [wiki](https://github.com/tuxr/bible-mcp/wiki) aligned. `src/worker-smoke.test.ts` checks the published catalog against SDK discovery.
 - In `src/bible-reader-html.ts` escape all five HTML special characters, compare untrusted values via `findByDataset` and bound chapter counts. Preserve keyboard access, touch focus behavior, reduced motion, Hebrew direction and stale-response protection. Run the executable reader tests.
-- Follow `src/translation-utils.ts` for language and direction. Tool text is also parsed by the reader. Update both sides and fixtures when formats change.
+- Follow `src/translation-utils.ts` for language and direction. The reader uses `structuredContent` first. It parses the text of `list_translations` and `list_books` only as a fallback. When either format changes, update the tool, the exported helpers, their inline copy in `BIBLE_READER_INLINE_UTILS`, `parseBookList` in `src/bible-reader-html.ts` and the fixtures.
+- Do not edit `src/scripture-contracts.ts` here. It is an exact copy of `src/lib/scripture-contracts.ts` in `bible-api`. Change it there, then copy it over and update the version in `src/scripture-contracts.test.ts`.
+- Do not edit `src/ext-apps-bundle.ts`. After upgrading `@modelcontextprotocol/ext-apps`, run `npm run bundle:reader-sdk`.

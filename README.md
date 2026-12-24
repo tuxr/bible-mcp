@@ -69,7 +69,7 @@ for a standalone configuration.
 
 ## Develop locally
 
-Use Node.js 22.13+ and npm. Tests, MCP discovery and the reader resource
+Use Node.js 22.19+ and npm. Tests, MCP discovery and the reader resource
 work without access to the private scripture service.
 
 ```sh

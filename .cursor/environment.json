@@ -4,14 +4,14 @@
   "ports": [
     {
       "name": "dev server",
-      "port": 8787
+      "port": 8792
     }
   ],
   "terminals": [
     {
       "name": "dev server",
-      "command": "npm run dev:local",
-      "description": "Local wrangler dev server for the Bible MCP worker at http://localhost:8787/mcp (uses the public Bible API backup instead of the same-account service binding)."
+      "command": "npm run dev:local -- --local --port 8792",
+      "description": "Local MCP Worker at http://localhost:8792/mcp. Passage lookups need a compatible scripture service on http://localhost:8787."
     }
   ]
 }
