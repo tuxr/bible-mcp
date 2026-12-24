@@ -8,6 +8,7 @@ repository.
 ## Workflow
 
 - Use a feature branch and reviewed PR. Merging to `main` deploys the Worker. See [the runbook](RUNBOOK.md) for release checks.
+- Review and describe pull requests as [REVIEW.md](REVIEW.md) says. It sets the risk levels and when the owner must approve.
 - Use Node 22.19+ and `npm ci`. Run `npm run typecheck` and `npm test`. The tests start an isolated local Worker and need no upstream credentials.
 - For a single suite use `node --experimental-strip-types --test src/mcp-handlers.test.ts`. For packaging changes also run `npx wrangler deploy --dry-run --env ""`.
 - For interactive testing use [local setup](README.md#develop-locally). Keep the API on port 8787 and MCP on 8792.
