@@ -44,7 +44,7 @@ persist = true
 binding = "ANALYTICS"
 dataset = "lucet_events"
 
-# Custom domain (configured via Cloudflare dashboard)
+# Custom domain. Applied by Wrangler on deploy.
 # https://mcp.lucetbible.com/mcp
 [[routes]]
 pattern = "mcp.lucetbible.com"
