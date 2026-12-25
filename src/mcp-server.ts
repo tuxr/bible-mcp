@@ -11,6 +11,7 @@ import {
 } from "@modelcontextprotocol/ext-apps/server";
 import {
   formatToolError,
+  GENERIC_INVALID_RESPONSE,
   getCrossReferences,
   getLexiconOccurrences,
   isApiError as isError,
@@ -1010,6 +1011,9 @@ Examples: ("John 3:16", ["bsb", "msb", "web", "sblgnt"]), ("Isaiah 7:14", ["bsb"
         const batchData = await fetchApi<CompareVersesApiResponse>(batchPath);
 
         if (!isError(batchData)) {
+          if (!Array.isArray(batchData.translations)) {
+            return formatToolError({ error: GENERIC_INVALID_RESPONSE }, { reference });
+          }
           const availableEntries = batchData.translations.filter((t) => t.available);
           if (availableEntries.length === 0) {
             const firstErr = batchData.translations.find((t) => t.error)?.error;

@@ -965,6 +965,40 @@ describe("MCP tool annotations, new tools, prompts, and resources", () => {
     assert.equal(badRequestPaths.length, 1);
   });
 
+  it("compare_translations does not read a quoted reference in an HTTP 400 as an unknown edition", async () => {
+    let calls = 0;
+    const fetchApi = createTestFetchApi(async () => {
+      calls++;
+      return new Response(
+        JSON.stringify({ error: 'Could not parse reference: "Translation not found: kjv"' }),
+        { status: 400, headers: { "Content-Type": "application/json" } }
+      );
+    });
+    const result = await callMcpTool(createServer(fetchApi), "compare_translations", {
+      reference: "Translation not found: kjv",
+      translations: ["bsb", "web", "kjv"],
+    });
+    assert.equal(result.isError, true);
+    assert.equal(calls, 1);
+  });
+
+  it("compare_translations reports an answer without editions as an error", async () => {
+    const fetchApi = createTestFetchApi(async () =>
+      new Response(JSON.stringify({ reference: "John 3:16", verses: [] }), {
+        headers: { "Content-Type": "application/json" },
+      })
+    );
+    const result = await callMcpTool(createServer(fetchApi), "compare_translations", {
+      reference: "John 3:16",
+      translations: ["bsb", "web"],
+    });
+    assert.equal(result.isError, true);
+    assert.match(
+      (result.content as Array<{ type: string; text: string }>)[0].text,
+      /^Error: Received an invalid response from Bible API/
+    );
+  });
+
   it("compare_translations preserves partial results when one translation ID returns 404 Translation not found", async () => {
     const requestedPaths: string[] = [];
     const fetchApi = createTestFetchApi(async (input) => {
