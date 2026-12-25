@@ -848,6 +848,8 @@ export function createServer(fetchApi: FetchApi, options?: CreateServerOptions) 
           return result;
         } catch (err) {
           status = "error";
+          // The SDK turns this into an ordinary tool result, so nothing else would record it.
+          console.error(`MCP tool failed (${name}):`, err);
           throw err;
         } finally {
           onToolCall(name, status, Math.max(0, Date.now() - startedAt));

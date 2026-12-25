@@ -26,7 +26,7 @@ namespace_id = "3001"
 # Enable observability for logs and traces in Cloudflare dashboard
 [observability]
 enabled = true
-redact_query_string = false
+redact_query_string = true
 
 [observability.logs]
 enabled = true
@@ -38,6 +38,11 @@ persist = true
 enabled = true
 head_sampling_rate = 0.1
 persist = true
+
+# Detects and groups every failure (exceptions, 5xx answers, console.error and any log that
+# holds an Error), whatever the log sampling rate above. It needs Wrangler 4.134 or later. Alerts by email are set in Cloudflare.
+[observability.issues]
+enabled = true
 
 # Privacy-first product analytics (zero cookies, zero PII, zero D1 writes)
 [[analytics_engine_datasets]]

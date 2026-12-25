@@ -1045,6 +1045,45 @@ describe("createFetchApi client IP forwarding and upstream timeout", () => {
   });
 });
 
+describe("upstream failures are logged for Cloudflare Issues", () => {
+  const failures: [string, () => Promise<Response>, string][] = [
+    [
+      "a timeout",
+      async () => {
+        throw new DOMException("too slow", "TimeoutError");
+      },
+      "TimeoutError",
+    ],
+    [
+      "no connection",
+      async () => {
+        throw new TypeError("gone /search?q=private");
+      },
+      "TypeError",
+    ],
+    ["an answer that is not JSON", async () => new Response("<html>private"), "SyntaxError"],
+  ];
+  for (const [name, upstream, logged] of failures) {
+    it(`logs ${name} without what was asked for`, async (t) => {
+      const log = t.mock.method(console, "error", () => {});
+      await createTestFetchApi(upstream)("/search?q=private");
+      assert.ok(log.mock.callCount() > 0);
+      const text = JSON.stringify(log.mock.calls.map((call) => call.arguments.map(String)));
+      assert.match(text, new RegExp(logged));
+      assert.doesNotMatch(text, /private|search/);
+    });
+  }
+
+  it("does not log a caller that goes away or a passage that is not found", async (t) => {
+    const log = t.mock.method(console, "error", () => {});
+    await createTestFetchApi(async () => {
+      throw new DOMException("cancelled", "AbortError");
+    })("/random");
+    await createTestFetchApi(async () => new Response("{}", { status: 404 }))("/verses/x");
+    assert.equal(log.mock.callCount(), 0);
+  });
+});
+
 describe("buildLexiconOccurrencesPath", () => {
   it("builds canonical occurrence paths and classifies them into the content cache bucket", () => {
     assert.equal(

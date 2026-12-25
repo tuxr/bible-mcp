@@ -714,9 +714,16 @@ function isAbortError(err: unknown): boolean {
 
 function abortedSignalError(signal?: AbortSignal): ApiError {
   if (isTimeoutError(signal?.reason)) {
+    logUpstreamFailure(GENERIC_TIMEOUT, signal?.reason);
     return { error: GENERIC_TIMEOUT, retryable: true };
   }
   return { error: GENERIC_ABORTED, aborted: true };
+}
+
+/** Never logs the path: it holds the passage or words someone asked for. */
+function logUpstreamFailure(message: string, err: unknown): void {
+  const name = err instanceof Error ? err.name : "unknown";
+  console.error(`Bible API request failed (${message}): ${name}`);
 }
 
 async function fetchOnce<T>(
@@ -755,11 +762,13 @@ async function fetchOnce<T>(
       return { data: abortedSignalError(options.signal) };
     }
     if (isTimeoutError(err) || isTimeoutError(signal.reason)) {
+      logUpstreamFailure(GENERIC_TIMEOUT, err);
       return { data: { error: GENERIC_TIMEOUT, retryable: true } };
     }
     if (isAbortError(err)) {
       return { data: { error: GENERIC_ABORTED, aborted: true } };
     }
+    logUpstreamFailure(GENERIC_UNREACHABLE, err);
     return { data: { error: GENERIC_UNREACHABLE, retryable: true } };
   }
 
@@ -771,19 +780,22 @@ async function fetchOnce<T>(
       return { data: abortedSignalError(options.signal) };
     }
     if (isTimeoutError(err) || isTimeoutError(signal.reason)) {
+      logUpstreamFailure(GENERIC_TIMEOUT, err);
       return { data: { error: GENERIC_TIMEOUT, retryable: true } };
     }
     if (isAbortError(err)) {
       return { data: { error: GENERIC_ABORTED, aborted: true } };
     }
+    logUpstreamFailure(GENERIC_READ_FAILED, err);
     return { data: { error: GENERIC_READ_FAILED, retryable: true } };
   }
 
   let body: unknown;
   try {
     body = text ? JSON.parse(text) : null;
-  } catch {
+  } catch (err) {
     if (response.ok) {
+      logUpstreamFailure(GENERIC_INVALID_RESPONSE, err);
       return {
         data: { error: GENERIC_INVALID_RESPONSE, retryable: true },
         httpStatus: response.status,
