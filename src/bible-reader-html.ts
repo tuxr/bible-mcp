@@ -914,15 +914,12 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
             arguments: {},
           });
         });
-        const structured = extractStructuredTranslations(result.structuredContent);
-        const parsed = structured.length
-          ? structured
-          : parseTranslationsList(result.content?.[0]?.text || "");
-        if (!parsed.length) {
+        const translations = extractStructuredTranslations(result.structuredContent);
+        if (!translations.length) {
           translationsCache = null;
           translationsError = "No translations returned";
         } else {
-          translationsCache = parsed;
+          translationsCache = translations;
         }
       } catch (err) {
         translationsCache = null;
@@ -960,10 +957,8 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
             arguments: {}
           });
         });
-        // Prefer typed structuredContent; fall back to legacy text parser if stripped by host
-        const structuredBooks = extractStructuredBooks(result.structuredContent);
-        const books = structuredBooks || parseBookList(result.content?.[0]?.text || "");
-        if (!Object.values(books).some(group => group.length)) throw Error("No books");
+        const books = extractStructuredBooks(result.structuredContent);
+        if (!books) throw Error("No books");
         bookListCache = books;
         if (menuBackdrop.open) renderBookList(bookSearchEl.value);
       } catch (err) {
@@ -977,29 +972,6 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
         errorDiv.appendChild(retryBtn);
         bookListEl.replaceChildren(errorDiv);
       }
-    }
-
-    function parseBookList(text) {
-      const books = { OT: [], NT: [], AP: [] };
-      let currentTestament = null;
-      const lines = text.split("\\n");
-
-      for (const line of lines) {
-        if (line.includes("OLD TESTAMENT")) currentTestament = "OT";
-        else if (line.includes("NEW TESTAMENT")) currentTestament = "NT";
-        else if (line.includes("APOCRYPHA")) currentTestament = "AP";
-        else if (currentTestament && line.match(/^[A-Z0-9]+\\s+.+\\(\\d+/)) {
-          const match = line.match(/^([A-Z0-9]+)\\s+(.+?)\\s+\\((\\d+)/);
-          if (match) {
-            books[currentTestament].push({
-              id: match[1],
-              name: match[2].trim(),
-              chapters: parseInt(match[3])
-            });
-          }
-        }
-      }
-      return books;
     }
 
     // Only create cells for the open book and at most one screen of chapters.
