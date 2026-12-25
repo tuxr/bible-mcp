@@ -591,6 +591,31 @@ describe("MCP translation support", () => {
     assert.match(structured.verses?.[0]?.text ?? "", /בְּרֵאשִׁית/);
   });
 
+  it("names the tool's own task when only a testament was given", async () => {
+    for (const [error, books, verse] of [
+      ["Database temporarily unavailable", /Unable to list books for the New Testament/, /Unable to get a random verse from the New Testament/],
+      ["not found", /Could not list books for the New Testament/, /Could not find a random verse in the New Testament/],
+    ] as const) {
+      const { fetchApi } = createRouteMockFetchApi(() => ({ error }));
+      const textFor = async (tool: string) => {
+        const result = await callMcpTool(createServer(fetchApi), tool, { testament: "NT" });
+        assert.equal(result.isError, true);
+        return (result.content as Array<{ type: string; text: string }>)[0].text;
+      };
+      assert.match(await textFor("list_books"), books);
+      assert.match(await textFor("get_random_verse"), verse);
+    }
+  });
+
+  it("treats an empty testament as omitted", async () => {
+    const { fetchApi, requestedPaths } = createRouteMockFetchApi(() => "NOT_FOUND");
+    await callMcpTool(createServer(fetchApi), "get_random_verse", { testament: "" });
+    await callMcpTool(createServer(fetchApi), "list_books", { testament: " " });
+    await callMcpTool(createServer(fetchApi), "search_bible", { query: "love", testament: "" });
+    assert.equal(requestedPaths.length, 3);
+    assert.ok(requestedPaths.every((path) => !path.includes("testament")), requestedPaths.join(" "));
+  });
+
   it("treats an empty translation as omitted", async () => {
     const { fetchApi, requestedPaths } = createRouteMockFetchApi(() => "NOT_FOUND");
     for (const translation of ["", "  "]) {
@@ -1931,13 +1956,18 @@ describe("find_word_occurrences", () => {
           bookId: "EXO", bookName: "Exodus", chapter: 36, verse: 1, sourceChapter: 36, sourceVerse: 10,
           text: "", gloss: "", matchCount: 1, unmapped: true as const,
         },
+        {
+          bookId: "PSA", bookName: "Psalms", chapter: 3, verse: 1, sourceChapter: 3, sourceVerse: 1,
+          text: "", gloss: "", matchCount: 1, unmapped: true as const,
+        },
       ],
     }));
-    const line = async (translation: string) => {
+    const line = async (translation: string, rank = 1) => {
       const result = await callMcpTool(createServer(fetchApi), "find_word_occurrences", { id: "H1", translation });
       const text = (result.content as Array<{ type: string; text: string }>)[0].text;
-      return text.split("\n").find((entry) => entry.startsWith("1. "));
+      return text.split("\n").find((entry) => entry.startsWith(`${rank}. `));
     };
+    assert.match((await line("brenton", 2)) ?? "", /Hebrew superscription \(no matching Septuagint verse\)/);
     assert.equal(await line("brenton"), "1. **Exodus 36:10** (WLC 36:10) — No matching verse in this Septuagint edition");
     assert.match((await line("bsb")) ?? "", /Hebrew superscription \(no matching English verse\)/);
   });

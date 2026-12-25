@@ -93,6 +93,7 @@ describe("copy button", () => {
       navigator,
       currentTranslation: "web",
       currentData: { reference: "John 11:35", translation: { name: "WEB" }, verses: [{ verse: 35, text: "Jesus wept." }] },
+      clearTimeout() {},
       setTimeout: (callback: () => void) => { reset = callback; },
     }) as (button: typeof btn) => Promise<void>;
     await run(btn);

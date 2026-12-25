@@ -114,14 +114,14 @@ const translationSchema = z
 
 const testamentFilterSchema = z
   .preprocess(
-    (val) => (typeof val === "string" ? val.trim().toUpperCase() : val),
+    (val) => (typeof val === "string" ? val.trim().toUpperCase() || undefined : val),
     z.enum(["OT", "NT", "AP"]).optional()
   )
   .describe("Filter by testament: OT (Old), NT (New), AP (Apocrypha)");
 
 const searchTestamentSchema = z
   .preprocess(
-    (val) => (typeof val === "string" ? val.replace(/\s+/g, "").toUpperCase() : val),
+    (val) => (typeof val === "string" ? val.replace(/\s+/g, "").toUpperCase() || undefined : val),
     z.enum(["OT", "NT", "AP", "OT,NT", "OT,AP"]).optional()
   )
   .describe(
@@ -130,7 +130,7 @@ const searchTestamentSchema = z
 
 const listBooksTestamentSchema = z
   .preprocess(
-    (val) => (typeof val === "string" ? val.replace(/\s+/g, "").toUpperCase() : val),
+    (val) => (typeof val === "string" ? val.replace(/\s+/g, "").toUpperCase() || undefined : val),
     z.enum(["OT", "NT", "AP", "OT,NT", "OT,AP", "ALL"]).optional()
   )
   .describe(
@@ -516,15 +516,16 @@ function formatLexiconOccurrences(data: LexiconOccurrencesApiResponse): string {
     }
     lines.push("", `Showing 0 of ${totalMatching} ${pluralize(totalMatching, "verse")}`);
   } else {
-    // Only Hebrew Psalm titles have no English verse. The Septuagint leaves out other verses too.
     const isSeptuagint = SEPTUAGINT_TRANSLATIONS.has(data.translation.toLowerCase());
-    const unmappedText = isSeptuagint
-      ? "No matching verse in this Septuagint edition"
-      : "Hebrew superscription (no matching English verse)";
     for (const [i, occ] of data.occurrences.entries()) {
       const rank = data.offset + i + 1;
+      // In English only Hebrew Psalm titles have no verse. The Septuagint leaves out other verses too.
+      const isTitle = occ.unmapped && (!isSeptuagint || occ.bookId === "PSA");
+      const unmappedText = isTitle
+        ? `Hebrew superscription (no matching ${isSeptuagint ? "Septuagint" : "English"} verse)`
+        : "No matching verse in this Septuagint edition";
       const versification = occ.unmapped
-        ? ` (${data.source.toUpperCase()} ${occ.sourceChapter}:${occ.sourceVerse}${isSeptuagint ? "" : ", Hebrew superscription"})`
+        ? ` (${data.source.toUpperCase()} ${occ.sourceChapter}:${occ.sourceVerse}${isTitle ? ", Hebrew superscription" : ""})`
         : occ.sourceChapter !== occ.chapter || occ.sourceVerse !== occ.verse
           ? ` (${data.source.toUpperCase()} ${occ.sourceChapter}:${occ.sourceVerse})`
           : "";
@@ -1464,7 +1465,7 @@ Filters: book="PSA" (Psalms only), testament="NT" (New Testament only)`,
       const data = await fetchApi<VersesApiResponse>(`/random${query ? `?${query}` : ""}`);
 
       if (isError(data)) {
-        return formatToolError(data, { book, testament });
+        return formatToolError(data, { book, testament, randomVerse: true });
       }
 
       const output = [

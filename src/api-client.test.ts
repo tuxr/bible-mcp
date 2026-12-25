@@ -127,7 +127,7 @@ describe("formatApiError", () => {
   it("contextualizes not-found errors for testament-filtered book lists", () => {
     assert.deepEqual(
       formatApiError({ error: GENERIC_NOT_FOUND }, { testament: "OT" }),
-      { error: "Could not find a random verse in the Old Testament" }
+      { error: "Could not list books for the Old Testament" }
     );
   });
 
@@ -167,7 +167,7 @@ describe("formatApiError", () => {
     assert.deepEqual(
       formatApiError({ error: GENERIC_UNAVAILABLE }, { testament: "NT" }),
       {
-        error: `Unable to get a random verse from the New Testament. ${GENERIC_UNAVAILABLE}`,
+        error: `Unable to list books for the New Testament. ${GENERIC_UNAVAILABLE}`,
       }
     );
   });
