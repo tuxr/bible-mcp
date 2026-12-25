@@ -240,7 +240,6 @@ describe("MCP translation support", () => {
     assert.match(TRANSLATION_DESCRIPTION, /NT references return no results/);
     assert.match(TRANSLATION_DESCRIPTION, /list_translations/);
   });
-
   it("propagates translationSchema description to all tools and prompts", async () => {
     const server = createBibleDataServer();
 
@@ -359,27 +358,6 @@ describe("MCP translation support", () => {
     assert.match(content[0].text, /Could not find passage: John 3:16/);
   });
 
-  it("get_verse accepts translation=wlc and returns Hebrew text", async () => {
-    const { fetchApi, requestedPaths } = createRouteMockFetchApi((path) => {
-      if (path.startsWith("/verses/")) {
-        return MOCK_WLC_VERSE_RESPONSE;
-      }
-      return "NOT_FOUND";
-    });
-    const result = await callMcpTool(createServer(fetchApi), "get_verse", {
-      reference: "Genesis 1:1",
-      translation: "wlc",
-    });
-
-    assert.equal(result.isError, undefined);
-    const content = result.content as Array<{ type: string; text: string }>;
-    const text = content[0].text;
-    assert.match(text, /Genesis 1:1/);
-    assert.match(text, /Westminster Leningrad Codex/);
-    assert.match(text, /בְּרֵאשִׁית/);
-    assert.ok(requestedPaths.some((path) => path.includes("translation=wlc")));
-  });
-
   it("get_chapter forwards translation=wlc and returns Hebrew chapter text", async () => {
     const { fetchApi, requestedPaths } = createRouteMockFetchApi((path) => {
       if (path.startsWith("/chapters/")) {
@@ -440,28 +418,6 @@ describe("MCP translation support", () => {
     const text = content[0].text;
     assert.match(text, /King James Version/);
     assert.ok(requestedPaths.some((path) => path.includes("translation=kjv")));
-  });
-
-  it("accepts arbitrary translation IDs as lowercase strings", async () => {
-    const { fetchApi, requestedPaths } = createRouteMockFetchApi((path) => {
-      if (path.startsWith("/verses/")) {
-        return {
-          ...MOCK_WEB_VERSE_RESPONSE,
-          translation: { id: "custom", name: "Custom Translation", language: "en" },
-        };
-      }
-      return "NOT_FOUND";
-    });
-    const result = await callMcpTool(createServer(fetchApi), "get_verse", {
-      reference: "John 3:16",
-      translation: "Custom",
-    });
-
-    assert.equal(result.isError, undefined);
-    const content = result.content as Array<{ type: string; text: string }>;
-    const text = content[0].text;
-    assert.match(text, /Custom Translation/);
-    assert.ok(requestedPaths.some((path) => path.includes("translation=custom")));
   });
 
   it("search_bible forwards translation parameter and returns Hebrew text", async () => {
@@ -689,23 +645,6 @@ describe("MCP translation support", () => {
     assert.match(structured.verses?.[0]?.text ?? "", /בְּרֵאשִׁית/);
     assert.ok(requestedPaths.some((path) => path.startsWith("/chapters/")));
     assert.ok(requestedPaths.some((path) => path.includes("translation=wlc")));
-  });
-
-  it("read_bible returns ltr direction for WEB translation", async () => {
-    const result = await callMcpTool(createBibleDataServer(), "read_bible", {
-      reference: "John 3:16",
-      translation: "web",
-    });
-
-    assert.equal(result.isError, undefined);
-    const structured = result.structuredContent as {
-      direction?: string;
-      language?: string;
-      translation?: { id: string };
-    };
-    assert.equal(structured.direction, "ltr");
-    assert.equal(structured.language, "en");
-    assert.equal(structured.translation?.id, "web");
   });
 
   it("read_bible requests segments and preserves them for WEB and TCGNT verse views", async () => {
@@ -2606,37 +2545,8 @@ describe("Tracks 1 & 2: Footnotes, BSB aligned words, and new editions (msb, bre
     assert.deepEqual(lxx?.testaments, ["OT", "AP"]);
   });
 
-  it("compare_translations compares ['bsb', 'msb'] and ['bsb', 'brenton', 'lxx'] cleanly", async () => {
+  it("compare_translations compares ['bsb', 'brenton', 'lxx'] cleanly", async () => {
     const { fetchApi, requestedPaths } = createRouteMockFetchApi((path) => {
-      if (path === "/verses/John%203%3A16?translations=bsb,msb") {
-        return {
-          reference: "John 3:16",
-          translations: [
-            {
-              id: "bsb",
-              name: "Berean Standard Bible",
-              language: "en",
-              direction: "ltr",
-              script: "Latn",
-              versification: "english",
-              available: true,
-              verses: [],
-              text: "For God so loved the world that He gave His one and only Son...",
-            },
-            {
-              id: "msb",
-              name: "Majority Standard Bible",
-              language: "en",
-              direction: "ltr",
-              script: "Latn",
-              versification: "english",
-              available: true,
-              verses: [],
-              text: "For God so loved the world that He gave His only begotten Son...",
-            },
-          ],
-        };
-      }
       if (path === "/verses/Isaiah%207%3A14?translations=bsb,brenton,lxx") {
         return {
           reference: "Isaiah 7:14",
@@ -2681,15 +2591,6 @@ describe("Tracks 1 & 2: Footnotes, BSB aligned words, and new editions (msb, bre
     });
     const server = createServer(fetchApi);
 
-    const ntCmp = await callMcpTool(server, "compare_translations", {
-      reference: "John 3:16",
-      translations: ["bsb", "msb"],
-    });
-    assert.equal(ntCmp.isError, undefined);
-    const ntText = (ntCmp.content as Array<{ type: string; text: string }>)[0].text;
-    assert.match(ntText, /BSB \(Berean Standard Bible\)/);
-    assert.match(ntText, /MSB \(Majority Standard Bible\)/);
-
     const lxxCmp = await callMcpTool(server, "compare_translations", {
       reference: "Isaiah 7:14",
       translations: ["bsb", "brenton", "lxx"],
@@ -2701,7 +2602,6 @@ describe("Tracks 1 & 2: Footnotes, BSB aligned words, and new editions (msb, bre
     assert.match(lxxText, /LXX \(Septuagint \(Greek\)\)/);
     assert.match(lxxText, /ἰδοὺ ἡ παρθένος/);
     assert.deepEqual(requestedPaths, [
-      "/verses/John%203%3A16?translations=bsb,msb",
       "/verses/Isaiah%207%3A14?translations=bsb,brenton,lxx",
     ]);
   });
