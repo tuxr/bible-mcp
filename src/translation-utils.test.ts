@@ -1,138 +1,46 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import vm from "node:vm";
+import { isRtlLanguage } from "./scripture-contracts.ts";
+import { loadReaderInlineUtils, plain } from "./test-helpers.ts";
 import {
-  BIBLE_READER_INLINE_UTILS,
-  extractStructuredBooks,
-  extractStructuredTranslations,
-  isRtlContent,
-  isRtlTranslation,
-  parseTranslationsList,
   readerStructuredContent,
   resolveTranslationDirection,
   resolveTranslationScript,
+  type TranslationLike,
 } from "./translation-utils.ts";
 
-const LIST_TRANSLATIONS_SAMPLE = `📚 AVAILABLE TRANSLATIONS
-────────────────────────────────────────
+describe("resolveTranslationDirection and resolveTranslationScript", () => {
+  const directions: Array<[string, Omit<TranslationLike, "id" | "name">, "rtl" | "ltr"]> = [
+    ["Hebrew", { language: "he" }, "rtl"],
+    ["Arabic", { language: "ar" }, "rtl"],
+    ["Syriac", { language: "syr" }, "rtl"],
+    ["Persian with a region", { language: "fa-IR" }, "rtl"],
+    ["Azeri in Arabic script", { language: "az-Arab" }, "rtl"],
+    ["Arabic in Latin script", { language: "ar-Latn" }, "ltr"],
+    ["Greek", { language: "grc" }, "ltr"],
+    ["English", { language: "en" }, "ltr"],
+    ["a script without a language", { script: "Syrc" }, "rtl"],
+    ["an explicit rtl over the language", { language: "en", direction: "rtl" }, "rtl"],
+    ["an explicit ltr over the language", { language: "he", direction: "ltr" }, "ltr"],
+  ];
+  for (const [label, metadata, expected] of directions) {
+    it(`returns ${expected} for ${label}`, () => {
+      assert.equal(
+        resolveTranslationDirection({ id: "custom", name: "Custom", ...metadata }),
+        expected
+      );
+    });
+  }
 
-• WEB - World English Bible
-  Modern English translation
-  Language: en | License: Public Domain
-
-• WLC - Westminster Leningrad Codex
-  Hebrew Old Testament text
-  Language: he | License: Public Domain
-
-• asv.bsb - Berean Standard Bible
-  Language: en | License: Public Domain
-`;
-
-function loadInlineUtils(currentTranslation = "web") {
-  const ctx: Record<string, unknown> = { currentTranslation };
-  vm.runInNewContext(BIBLE_READER_INLINE_UTILS, ctx);
-  return ctx as {
-    isRtlContent: typeof isRtlContent;
-    extractStructuredTranslations: typeof extractStructuredTranslations;
-    extractStructuredBooks: typeof extractStructuredBooks;
-    parseTranslationsList: typeof parseTranslationsList;
-  };
-}
-
-describe("isRtlTranslation", () => {
-  it("detects Hebrew by language code he", () => {
+  it("uses the explicit script before the language's own", () => {
     assert.equal(
-      isRtlTranslation({ id: "custom-hebrew", name: "Custom", language: "he" }),
-      true
-    );
-  });
-
-  it("returns false for English translations", () => {
-    assert.equal(
-      isRtlTranslation({ id: "web", name: "WEB", language: "en" }),
-      false
-    );
-    assert.equal(
-      isRtlTranslation({ id: "kjv", name: "KJV", language: "en" }),
-      false
-    );
-  });
-
-  it("detects broader BCP-47 RTL languages and script subtags via scripture-contracts", () => {
-    assert.equal(isRtlTranslation({ id: "arab", name: "Arabic", language: "ar" }), true);
-    assert.equal(isRtlTranslation({ id: "pesh", name: "Peshitta", language: "syr" }), true);
-    assert.equal(isRtlTranslation({ id: "farsi", name: "Persian", language: "fa-IR" }), true);
-    assert.equal(isRtlTranslation({ id: "az", name: "Azeri", language: "az-Arab" }), true);
-    assert.equal(isRtlTranslation({ id: "arabizi", name: "Arabizi", language: "ar-Latn" }), false);
-    assert.equal(isRtlTranslation({ id: "sblgnt", name: "SBLGNT", language: "grc" }), false);
-  });
-
-  it("honors explicit direction and script capability fields from /v1/translations", () => {
-    assert.equal(
-      isRtlTranslation({ id: "custom", name: "Custom", language: "en", direction: "rtl" }),
-      true
-    );
-    assert.equal(
-      isRtlTranslation({ id: "wlc", name: "WLC", language: "he", direction: "ltr" }),
-      false
-    );
-    assert.equal(
-      resolveTranslationDirection({ id: "custom", name: "Custom", script: "Syrc" }),
-      "rtl"
-    );
-    assert.equal(
-      resolveTranslationScript({ id: "custom", name: "Custom", language: "ar", script: "Arab" }),
-      "Arab"
+      resolveTranslationScript({ id: "custom", name: "Custom", language: "ar", script: "Latn" }),
+      "Latn"
     );
     assert.equal(
       resolveTranslationScript({ id: "sblgnt", name: "SBLGNT", language: "grc" }),
       "Grek"
     );
-  });
-});
-
-describe("isRtlContent", () => {
-  it("treats server direction rtl as authoritative", () => {
-    assert.equal(
-      isRtlContent({
-        direction: "rtl",
-        translation: { id: "web", name: "WEB", language: "en" },
-      }),
-      true
-    );
-  });
-
-  it("treats server direction ltr as authoritative over wlc id", () => {
-    assert.equal(
-      isRtlContent({
-        direction: "ltr",
-        translation: { id: "wlc", name: "WLC", language: "he" },
-      }),
-      false
-    );
-  });
-
-  it("falls back to language code when direction is absent", () => {
-    assert.equal(
-      isRtlContent({
-        language: "he",
-        translation: { id: "hebrew-text", name: "Hebrew" },
-      }),
-      true
-    );
-  });
-});
-
-describe("parseTranslationsList", () => {
-  it("parses standard list_translations output", () => {
-    const result = parseTranslationsList(LIST_TRANSLATIONS_SAMPLE);
-    assert.deepEqual(result.map((t) => t.id), ["web", "wlc", "asv.bsb"]);
-    assert.equal(result[2].name, "Berean Standard Bible");
-    assert.equal(result[2].shortName, "asv.bsb");
-  });
-
-  it("returns empty array for unparseable text", () => {
-    assert.deepEqual(parseTranslationsList("no translations here"), []);
   });
 });
 
@@ -176,7 +84,81 @@ describe("readerStructuredContent", () => {
   });
 });
 
-describe("extractStructuredTranslations and extractStructuredBooks", () => {
+describe("reader text direction in the published page", () => {
+  const { isRtlContent, isRtlLanguageTag } = loadReaderInlineUtils();
+
+  const cases: Array<[string, unknown, boolean, string?]> = [
+    // Complete payloads, as read_bible sends them.
+    [
+      "the Hebrew edition",
+      { direction: "rtl", script: "Hebr", language: "he", translation: { id: "wlc", language: "he" } },
+      true,
+    ],
+    [
+      "a Greek edition",
+      { direction: "ltr", script: "Grek", language: "grc", translation: { id: "sblgnt", language: "grc" } },
+      false,
+    ],
+    [
+      "an English edition",
+      { direction: "ltr", script: "Latn", language: "en", translation: { id: "bsb", language: "en" } },
+      false,
+    ],
+
+    // An explicit direction wins, and the passage's own comes before the edition's.
+    ["an explicit rtl over an English edition", { direction: "rtl", translation: { id: "web", language: "en" } }, true],
+    ["an explicit ltr over the Hebrew edition", { direction: "ltr", translation: { id: "wlc", language: "he" } }, false],
+    ["an explicit ltr over an rtl edition", { direction: "ltr", translation: { id: "x", direction: "rtl" } }, false],
+    ["the edition's rtl over the language", { language: "en", translation: { id: "x", direction: "rtl" } }, true],
+    ["the edition's ltr over the language", { language: "he", translation: { id: "x", direction: "ltr" } }, false],
+
+    // Without a direction, the language decides.
+    ["Hebrew text", { language: "he", translation: { id: "x" } }, true],
+    ["a Hebrew edition", { translation: { id: "x", language: "he" } }, true],
+    ["Hebrew text in an English edition", { language: "he", translation: { id: "x", language: "en" } }, true],
+    ["English text in the Hebrew edition", { language: "en", translation: { id: "wlc", language: "he" } }, false],
+    ["English text marked with a Hebrew script", { language: "en", script: "Hebr" }, false],
+    ["Greek", { language: "grc", translation: { id: "sblgnt" } }, false],
+    ["Arabic with a region", { language: "ar-SA" }, true],
+    ["Syriac", { language: "syr" }, true],
+    ["Hebrew with an underscore", { language: "he_IL" }, true],
+    ["Azeri in Arabic script", { language: "az-Arab" }, true],
+    ["Azeri in lowercase Arabic script", { language: "az-arab" }, true],
+    ["Arabic in Latin script", { language: "ar-Latn" }, false],
+    ["English with a private-use subtag", { language: "en-x-hebr" }, false],
+    ["English with a script after the region", { language: "en-US-Hebr" }, false],
+
+    // Then the script, then the ID of the Hebrew edition.
+    ["a Hebrew script", { script: "Hebr", translation: { id: "x" } }, true],
+    ["an edition in Hebrew script", { translation: { id: "x", script: "Hebr" } }, true],
+    ["a Greek script", { script: "Grek", translation: { id: "wlc" } }, false],
+    ["the Hebrew edition by ID", { translation: { id: "WLC" } }, true],
+    ["the Hebrew edition already on screen", {}, true, "wlc"],
+    ["an English edition already on screen", {}, false, "web"],
+    ["no data", null, false, "wlc"],
+  ];
+  for (const [label, data, expected, currentTranslation] of cases) {
+    it(`is ${expected ? "rtl" : "ltr"} for ${label}`, () => {
+      assert.equal(isRtlContent(data, currentTranslation), expected);
+    });
+  }
+
+  it("knows the same right-to-left languages and scripts as scripture-contracts", () => {
+    const letters = [..."abcdefghijklmnopqrstuvwxyz"];
+    const addLetter = (codes: string[]) =>
+      codes.flatMap((code) => letters.map((letter) => code + letter));
+    const two = addLetter(letters);
+    const three = addLetter(two);
+    const scripts = addLetter(three).map((script) => `und-${script}`);
+    // Every possible 2-letter and 3-letter language and 4-letter script.
+    const tags = [...two, ...three, ...scripts];
+    assert.deepEqual(tags.filter(isRtlLanguageTag), tags.filter(isRtlLanguage));
+  });
+});
+
+describe("reader lists in the published page", () => {
+  const { extractStructuredBooks, extractStructuredTranslations } = loadReaderInlineUtils();
+
   it("extracts typed translations including direction and script capabilities", () => {
     const extracted = extractStructuredTranslations({
       translations: [
@@ -186,12 +168,12 @@ describe("extractStructuredTranslations and extractStructuredBooks", () => {
         null,
       ],
     });
-    assert.deepEqual(extracted, [
+    assert.deepEqual(plain(extracted), [
       { id: "web", name: "World English Bible", shortName: "WEB", language: "en", direction: "ltr", script: "Latn" },
       { id: "wlc", name: "Westminster Leningrad Codex", shortName: "WLC", language: "he", direction: "rtl", script: "Hebr" },
     ]);
-    assert.deepEqual(extractStructuredTranslations(null), []);
-    assert.deepEqual(extractStructuredTranslations({}), []);
+    assert.deepEqual(plain(extractStructuredTranslations(null)), []);
+    assert.deepEqual(plain(extractStructuredTranslations({})), []);
   });
 
   it("extracts typed books grouped by testament and bounds chapter counts", () => {
@@ -203,74 +185,12 @@ describe("extractStructuredTranslations and extractStructuredBooks", () => {
         { id: "BAD", name: "Unknown", testament: "XX", chapters: 5 },
       ],
     });
-    assert.deepEqual(extracted, {
+    assert.deepEqual(plain(extracted), {
       OT: [{ id: "GEN", name: "Genesis", chapters: 50 }],
       NT: [{ id: "JHN", name: "John", chapters: 21 }],
       AP: [{ id: "TOB", name: "Tobit", chapters: 200 }],
     });
     assert.equal(extractStructuredBooks({ books: [] }), null);
     assert.equal(extractStructuredBooks(undefined), null);
-  });
-});
-
-describe("BIBLE_READER_INLINE_UTILS parity", () => {
-  it("inline isRtlContent matches module implementation", () => {
-    const inline = loadInlineUtils("web");
-    const cases: Array<Parameters<typeof isRtlContent>> = [
-      [{ direction: "rtl", translation: { id: "web", name: "WEB" } }],
-      [{ direction: "ltr", translation: { id: "wlc", name: "WLC" } }],
-      [{ translation: { id: "custom", name: "Custom", direction: "rtl" } }],
-      [{ language: "he", translation: { id: "hebrew", name: "Hebrew" } }],
-      [{ language: "ar-SA", translation: { id: "svd", name: "Arabic" } }],
-      [{ language: "syr", translation: { id: "pesh", name: "Peshitta" } }],
-      [{ language: "az-Arab", translation: { id: "az", name: "Azeri" } }],
-      [{ language: "ar-Latn", translation: { id: "arabizi", name: "Arabizi" } }],
-      [{ script: "Hebr", translation: { id: "custom", name: "Custom" } }],
-      [{ language: "grc", translation: { id: "sblgnt", name: "SBLGNT" } }],
-      [{}, "wlc"],
-      [null],
-    ];
-
-    for (const args of cases) {
-      assert.equal(
-        inline.isRtlContent(args[0], args[1]),
-        isRtlContent(args[0], args[1]),
-        `parity mismatch for ${JSON.stringify(args)}`
-      );
-    }
-  });
-
-  it("inline extractStructuredTranslations and extractStructuredBooks match module implementation", () => {
-    const inline = loadInlineUtils();
-    const translationsPayload = {
-      translations: [
-        { id: "BSB", name: "Berean Standard Bible", shortName: "BSB", language: "en", direction: "ltr", script: "Latn" },
-        { id: "wlc", name: "Westminster Leningrad Codex", language: "he", direction: "rtl", script: "Hebr" },
-      ],
-    };
-    assert.equal(
-      JSON.stringify(inline.extractStructuredTranslations(translationsPayload)),
-      JSON.stringify(extractStructuredTranslations(translationsPayload))
-    );
-
-    const booksPayload = {
-      books: [
-        { id: "GEN", name: "Genesis", testament: "OT", chapters: 50 },
-        { id: "JHN", name: "John", testament: "NT", chapters: 21 },
-        { id: "PS2", name: "Psalm 151", testament: "AP", chapters: 1 },
-      ],
-    };
-    assert.equal(
-      JSON.stringify(inline.extractStructuredBooks(booksPayload)),
-      JSON.stringify(extractStructuredBooks(booksPayload))
-    );
-  });
-
-  it("inline parseTranslationsList matches module implementation", () => {
-    const inline = loadInlineUtils();
-    assert.equal(
-      JSON.stringify(inline.parseTranslationsList(LIST_TRANSLATIONS_SAMPLE)),
-      JSON.stringify(parseTranslationsList(LIST_TRANSLATIONS_SAMPLE))
-    );
   });
 });

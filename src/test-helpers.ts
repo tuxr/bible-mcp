@@ -1,8 +1,12 @@
+import assert from "node:assert/strict";
+import vm from "node:vm";
 import {
   createFetchApi,
   type BibleApiEnv,
   type FetchApiOptions,
 } from "./api-client.ts";
+import { BIBLE_READER_HTML } from "./bible-reader-html.ts";
+import { BIBLE_READER_INLINE_UTILS } from "./translation-utils.ts";
 
 /** Disable automatic 429 retries and isolate caching unless a test opts in explicitly. */
 export function createTestFetchApi(
@@ -182,4 +186,33 @@ export function createRouteMockFetchApi(
   }, options, env);
 
   return { fetchApi, requestedPaths };
+}
+
+export interface ReaderBook {
+  id: string;
+  name: string;
+  chapters: number;
+}
+
+export interface ReaderInlineUtils {
+  isRtlLanguageTag(language: unknown): boolean;
+  hasReaderVerses(data: unknown): boolean;
+  isRtlContent(data: unknown, currentTranslation?: string): boolean;
+  extractStructuredTranslations(structuredContent: unknown): Array<{ id: string }>;
+  extractStructuredBooks(
+    structuredContent: unknown
+  ): { OT: ReaderBook[]; NT: ReaderBook[]; AP: ReaderBook[] } | null;
+}
+
+/** Run the helpers that the published reader page contains. */
+export function loadReaderInlineUtils(): ReaderInlineUtils {
+  assert.ok(BIBLE_READER_HTML.includes(BIBLE_READER_INLINE_UTILS));
+  const context: Record<string, unknown> = {};
+  vm.runInNewContext(BIBLE_READER_INLINE_UTILS, context);
+  return context as unknown as ReaderInlineUtils;
+}
+
+/** Copy a value made inside node:vm, whose prototypes fail strict comparison. */
+export function plain<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
 }
