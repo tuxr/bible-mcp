@@ -591,6 +591,16 @@ describe("MCP translation support", () => {
     assert.match(structured.verses?.[0]?.text ?? "", /בְּרֵאשִׁית/);
   });
 
+  it("treats an empty translation as omitted", async () => {
+    const { fetchApi, requestedPaths } = createRouteMockFetchApi(() => "NOT_FOUND");
+    for (const translation of ["", "  "]) {
+      await callMcpTool(createServer(fetchApi), "read_bible", { reference: "John 3:16", translation });
+      await callMcpTool(createServer(fetchApi), "get_verse", { reference: "John 3:16", translation });
+    }
+    const paths = ["/verses/John%203%3A16?translation=web&segments=1", "/verses/John%203%3A16"];
+    assert.deepEqual(requestedPaths, [...paths, ...paths]);
+  });
+
   it("read_bible uses the API Hebrew language for an arbitrary translation ID", async () => {
     const { fetchApi } = createRouteMockFetchApi((path) => {
       if (path.startsWith("/verses/")) {
@@ -1428,7 +1438,7 @@ describe("MCP tool annotations, new tools, prompts, and resources", () => {
       assert.equal(resource.contents.length, 1);
       const readerContent = resource.contents[0] as {
         text: string;
-        _meta?: { ui?: { csp?: { resourceDomains?: string[] } } };
+        _meta?: { ui?: { csp?: { resourceDomains?: string[] }; permissions?: { clipboardWrite?: object } } };
       };
       assert.match(readerContent.text, /<!DOCTYPE html>/i);
       assert.doesNotMatch(readerContent.text, /unpkg\.com/i);
@@ -1436,6 +1446,7 @@ describe("MCP tool annotations, new tools, prompts, and resources", () => {
         !(readerContent._meta?.ui?.csp?.resourceDomains ?? []).some((d) => d.includes("unpkg.com")),
         "expected unpkg.com removed from Bible Reader CSP"
       );
+      assert.deepEqual(readerContent._meta?.ui?.permissions, { clipboardWrite: {} });
     });
   });
 });
@@ -1494,6 +1505,30 @@ describe("get_cross_references parity (pagination, fallback, WLC versification)"
     assert.doesNotMatch(text, /\[BSB\]/);
     assert.match(text, /12\. \*\*1 John 4:9-12\*\* — This is how God's love was revealed…/);
     assert.match(text, /use `offset: 12` for more/);
+  });
+
+  it("says that Septuagint previews carry English numbers", async () => {
+    const { fetchApi } = createRouteMockFetchApi((path) => {
+      const translation = new URLSearchParams(path.split("?")[1]).get("translation")!;
+      return {
+        reference: "John 10:11",
+        translation,
+        has_more: false,
+        references: [
+          { reference: "Psalms 23:1", text: "The Lord tends me", text_translation: translation, preview_truncated: false },
+        ],
+      };
+    });
+    const textFor = async (translation: string) => {
+      const result = await callMcpTool(createServer(fetchApi), "get_cross_references", {
+        reference: "John 10:11",
+        translation,
+      });
+      return (result.content as Array<{ type: string; text: string }>)[0].text;
+    };
+    assert.match(await textFor("brenton"), /References use English numbering/);
+    assert.match(await textFor("lxx"), /References use English numbering/);
+    assert.doesNotMatch(await textFor("bsb"), /References use English numbering/);
   });
 
   it("notes the pagination cap when nextOffset exceeds 100 and reports empty high-offset pages", async () => {
@@ -1850,6 +1885,61 @@ describe("find_word_occurrences", () => {
     assert.equal(result.isError, undefined);
     const text = (result.content as Array<{ type: string; text: string }>)[0].text;
     assert.match(text, /> \*\*Note:\*\* High-frequency word \(1317 occurrences across 1115 verses\)\. Pass `book` \(e\.g\., `book: "Acts"`\) to narrow results to a specific book\./);
+  });
+
+  it("only suggests a next page that the tool accepts", async () => {
+    const pages = [
+      { offset: 940, limit: 20, hint: "`offset: 960` for more" },
+      { offset: 960, limit: 20, hint: "`offset: 975, limit: 25` for the last page" },
+      { offset: 920, limit: 50, hint: "`offset: 970, limit: 30` for the last page" },
+      { offset: 975, limit: 25, hint: "pagination window capped at 1000" },
+    ];
+    const { fetchApi } = createRouteMockFetchApi((path) => {
+      const params = new URLSearchParams(path.split("?")[1]);
+      const limit = Number(params.get("limit"));
+      return {
+        ...MOCK_G25_OCCURRENCES,
+        totalVerses: 1115,
+        limit,
+        offset: Number(params.get("offset")),
+        occurrences: Array(limit).fill(MOCK_G25_OCCURRENCES.occurrences[0]),
+      };
+    });
+    const server = createServer(fetchApi);
+    for (const { offset, limit, hint } of pages) {
+      const result = await callMcpTool(server, "find_word_occurrences", { id: "G2316", offset, limit });
+      const text = (result.content as Array<{ type: string; text: string }>)[0].text;
+      assert.ok(text.includes(hint), text.split("\n").at(-3));
+      const next = /`offset: (\d+)(?:, limit: (\d+))?`/.exec(text);
+      if (!next) continue;
+      const accepted = await callMcpTool(server, "find_word_occurrences", {
+        id: "G2316",
+        offset: Number(next[1]),
+        limit: Number(next[2] ?? limit),
+      });
+      assert.equal(accepted.isError, undefined);
+    }
+  });
+
+  it("does not call a verse the Septuagint leaves out a Hebrew superscription", async () => {
+    const { fetchApi } = createRouteMockFetchApi((path) => ({
+      ...MOCK_G25_OCCURRENCES,
+      source: "wlc" as const,
+      translation: new URLSearchParams(path.split("?")[1]).get("translation")!,
+      occurrences: [
+        {
+          bookId: "EXO", bookName: "Exodus", chapter: 36, verse: 1, sourceChapter: 36, sourceVerse: 10,
+          text: "", gloss: "", matchCount: 1, unmapped: true as const,
+        },
+      ],
+    }));
+    const line = async (translation: string) => {
+      const result = await callMcpTool(createServer(fetchApi), "find_word_occurrences", { id: "H1", translation });
+      const text = (result.content as Array<{ type: string; text: string }>)[0].text;
+      return text.split("\n").find((entry) => entry.startsWith("1. "));
+    };
+    assert.equal(await line("brenton"), "1. **Exodus 36:10** (WLC 36:10) — No matching verse in this Septuagint edition");
+    assert.match((await line("bsb")) ?? "", /Hebrew superscription \(no matching English verse\)/);
   });
 
   it("notes source versification differences for Hebrew WLC occurrences and handles empty results", async () => {

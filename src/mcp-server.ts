@@ -107,7 +107,7 @@ function normalizeOptionalId(val: unknown): unknown {
 
 const translationSchema = z
   .preprocess(
-    (val) => (typeof val === "string" ? val.trim().toLowerCase() : val),
+    normalizeOptionalId,
     z.string().max(TRANSLATION_ID_MAX_LENGTH).optional()
   )
   .describe(TRANSLATION_DESCRIPTION);
@@ -282,6 +282,9 @@ const LOOKUP_LEXICON_SCHEMA = {
     .optional()
     .describe("Batch of 1 to 50 Strong's lexicon IDs (e.g., ['G25', 'G2889', 'H7225'])"),
 };
+
+/** Editions with Septuagint verse numbers. */
+const SEPTUAGINT_TRANSLATIONS: ReadonlySet<string> = new Set(["brenton", "lxx"]);
 
 const OCCURRENCES_DEFAULT_TRANSLATION = "bsb";
 const OCCURRENCES_DEFAULT_LIMIT = 20;
@@ -513,10 +516,15 @@ function formatLexiconOccurrences(data: LexiconOccurrencesApiResponse): string {
     }
     lines.push("", `Showing 0 of ${totalMatching} ${pluralize(totalMatching, "verse")}`);
   } else {
+    // Only Hebrew Psalm titles have no English verse. The Septuagint leaves out other verses too.
+    const isSeptuagint = SEPTUAGINT_TRANSLATIONS.has(data.translation.toLowerCase());
+    const unmappedText = isSeptuagint
+      ? "No matching verse in this Septuagint edition"
+      : "Hebrew superscription (no matching English verse)";
     for (const [i, occ] of data.occurrences.entries()) {
       const rank = data.offset + i + 1;
       const versification = occ.unmapped
-        ? ` (${data.source.toUpperCase()} ${occ.sourceChapter}:${occ.sourceVerse}, Hebrew superscription)`
+        ? ` (${data.source.toUpperCase()} ${occ.sourceChapter}:${occ.sourceVerse}${isSeptuagint ? "" : ", Hebrew superscription"})`
         : occ.sourceChapter !== occ.chapter || occ.sourceVerse !== occ.verse
           ? ` (${data.source.toUpperCase()} ${occ.sourceChapter}:${occ.sourceVerse})`
           : "";
@@ -526,7 +534,7 @@ function formatLexiconOccurrences(data: LexiconOccurrencesApiResponse): string {
       const annotationText =
         annotations.length > 0 ? ` _(${annotations.join("; ")})_` : "";
       const verseText =
-        occ.text || (occ.unmapped ? "Hebrew superscription (no matching English verse)" : "Verse text unavailable");
+        occ.text || (occ.unmapped ? unmappedText : "Verse text unavailable");
       const refLabel = occ.unmapped
         ? `${occ.bookName} ${occ.sourceChapter}:${occ.sourceVerse}`
         : `${occ.bookName} ${occ.chapter}:${occ.verse}`;
@@ -539,8 +547,12 @@ function formatLexiconOccurrences(data: LexiconOccurrencesApiResponse): string {
     const end = data.offset + data.occurrences.length;
     let footer = `Showing ${start}–${end} of ${totalMatching} ${pluralize(totalMatching, "verse")}`;
     if (end < totalMatching) {
-      if (end < CONCORDANCE_MAX_WINDOW) {
+      if (end + data.limit <= CONCORDANCE_MAX_WINDOW && end <= CONCORDANCE_MAX_OFFSET) {
         footer += ` (use \`offset: ${end}\` for more)`;
+      } else if (end < CONCORDANCE_MAX_WINDOW) {
+        // The last page the window allows. It repeats a few verses when `end` is past the highest offset.
+        const lastOffset = Math.min(end, CONCORDANCE_MAX_OFFSET);
+        footer += ` (use \`offset: ${lastOffset}, limit: ${CONCORDANCE_MAX_WINDOW - lastOffset}\` for the last page; pass \`book\` to narrow results)`;
       } else {
         footer += ` (pagination window capped at ${CONCORDANCE_MAX_WINDOW}; pass \`book\` to narrow results)`;
       }
@@ -746,6 +758,16 @@ function formatCrossReferences(
       const ellipsis = item.preview_truncated && item.text ? "…" : "";
       lines.push(
         `${rank}. **${item.reference}**${wlcNote}${fallbackTag} — ${preview}${ellipsis}`
+      );
+    }
+    if (
+      data.references.some((item) =>
+        SEPTUAGINT_TRANSLATIONS.has(item.text_translation?.toLowerCase() ?? "")
+      )
+    ) {
+      lines.push(
+        "",
+        "References use English numbering. The Septuagint numbers many passages differently (English Psalm 23 is Septuagint Psalm 22), so a lookup in that edition by these numbers can open another passage."
       );
     }
     if (data.has_more) {
@@ -1665,6 +1687,7 @@ Supports: verses ("John 3:16"), ranges ("Romans 8:28-39"), chapters ("Genesis 1"
           _meta: {
             ui: {
               csp: BIBLE_READER_CSP,
+              permissions: { clipboardWrite: {} },
             },
           },
         },

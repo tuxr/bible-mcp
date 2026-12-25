@@ -82,6 +82,41 @@ describe("Bible reader accessibility markup", () => {
   });
 });
 
+describe("copy button", () => {
+  async function copy(navigator: unknown) {
+    const fn = BIBLE_READER_HTML.match(/    async function copyVerses\(btn\) \{[\s\S]+?\n    \}/)?.[0];
+    assert.ok(fn);
+    const attrs: Record<string, string> = {};
+    const btn = { textContent: "", innerHTML: "", setAttribute: (key: string, value: string) => { attrs[key] = value; } };
+    let reset = () => {};
+    const run = vm.runInNewContext(`${fn}\ncopyVerses`, {
+      navigator,
+      currentTranslation: "web",
+      currentData: { reference: "John 11:35", translation: { name: "WEB" }, verses: [{ verse: 35, text: "Jesus wept." }] },
+      setTimeout: (callback: () => void) => { reset = callback; },
+    }) as (button: typeof btn) => Promise<void>;
+    await run(btn);
+    const shown = [btn.textContent, attrs["aria-label"]];
+    reset();
+    assert.equal(attrs["aria-label"], "Copy verses");
+    assert.match(btn.innerHTML, /^<svg/);
+    return shown;
+  }
+
+  it("shows a tick only after the text was copied", async () => {
+    const written: string[] = [];
+    const clipboard = { writeText: async (text: string) => { written.push(text); } };
+    assert.deepEqual(await copy({ clipboard }), ["✓", "Copied"]);
+    assert.deepEqual(written, ["John 11:35 (WEB)\n\n35. Jesus wept."]);
+  });
+
+  it("says so when the host blocks the clipboard", async () => {
+    const clipboard = { writeText: async () => { throw new Error("NotAllowedError"); } };
+    assert.deepEqual(await copy({ clipboard }), ["Copy failed", "Copy failed"]);
+    assert.deepEqual(await copy({}), ["Copy failed", "Copy failed"]);
+  });
+});
+
 describe("embedded chapter picker", () => {
   class Cell {
     children: Cell[] = [];

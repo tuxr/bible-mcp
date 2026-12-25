@@ -594,7 +594,7 @@ export function formatApiError(data: ApiError, context?: ApiErrorContext): ApiEr
     } else if (context.query) {
       message = `Search failed for "${context.query}": no matching verses found`;
     } else if (testamentLabel) {
-      message = `Could not list books for the ${testamentLabel}`;
+      message = `Could not find a random verse in the ${testamentLabel}`;
     }
   } else if (context.query) {
     message = `Search failed for "${context.query}": ${message}`;
@@ -613,7 +613,7 @@ export function formatApiError(data: ApiError, context?: ApiErrorContext): ApiEr
       ? `Unable to get a random verse from ${context.book} (${testamentLabel}). ${message}`
       : `Unable to get a random verse from ${context.book}. ${message}`;
   } else if (testamentLabel && isUnavailableMessage(message)) {
-    message = `Unable to list books for the ${testamentLabel}. ${message}`;
+    message = `Unable to get a random verse from the ${testamentLabel}. ${message}`;
   }
 
   return { ...data, error: message };
