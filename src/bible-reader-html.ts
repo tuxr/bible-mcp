@@ -881,14 +881,23 @@ export const BIBLE_READER_HTML = `<!DOCTYPE html>
       if (currentData?.reference) return loadReference(currentData.reference, translation);
     }
 
-    function copyVerses(btn) {
+    async function copyVerses(btn) {
       if (!currentData) return;
       const translationName = currentData.translation?.name || currentTranslation.toUpperCase();
       const verseLines = currentData.verses.map(v => v.verse + ". " + v.text);
       const text = currentData.reference + " (" + translationName + ")\\n\\n" + verseLines.join("\\n");
-      navigator.clipboard.writeText(text);
-      btn.textContent = "✓";
-      setTimeout(() => {
+      let copied = true;
+      try {
+        await navigator.clipboard.writeText(text);
+      } catch {
+        // Hosts can sandbox this frame without clipboard access.
+        copied = false;
+      }
+      btn.textContent = copied ? "✓" : "Copy failed";
+      btn.setAttribute("aria-label", copied ? "Copied" : "Copy failed");
+      clearTimeout(btn.resetTimer);
+      btn.resetTimer = setTimeout(() => {
+        btn.setAttribute("aria-label", "Copy verses");
         btn.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M0 6.75C0 5.784.784 5 1.75 5h1.5a.75.75 0 0 1 0 1.5h-1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-1.5a.75.75 0 0 1 1.5 0v1.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25Z"/><path d="M5 1.75C5 .784 5.784 0 6.75 0h7.5C15.216 0 16 .784 16 1.75v7.5A1.75 1.75 0 0 1 14.25 11h-7.5A1.75 1.75 0 0 1 5 9.25Zm1.75-.25a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25Z"/></svg>';
       }, 1500);
     }
