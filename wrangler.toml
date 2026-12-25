@@ -39,8 +39,8 @@ enabled = true
 head_sampling_rate = 0.1
 persist = true
 
-# Detects and groups every failure (exceptions, 5xx answers, console.error), whatever the log
-# sampling rate above. It needs Wrangler 4.134 or later. Alerts by email are set in Cloudflare.
+# Detects and groups every failure (exceptions, 5xx answers, console.error and any log that
+# holds an Error), whatever the log sampling rate above. It needs Wrangler 4.134 or later. Alerts by email are set in Cloudflare.
 [observability.issues]
 enabled = true
 
