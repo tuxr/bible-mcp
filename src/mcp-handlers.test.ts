@@ -270,6 +270,20 @@ describe("MCP translation support", () => {
     }
   });
 
+  it("logs a tool that throws, because the SDK answers it like any other result", async (t) => {
+    const log = t.mock.method(console, "error", () => {});
+    const fault = new TypeError("unexpected shape");
+    const server = createServer(
+      async () => {
+        throw fault;
+      },
+      { onToolCall: () => {} }
+    );
+    const result = await callMcpTool(server, "list_translations");
+    assert.equal(result.isError, true);
+    assert.deepEqual(log.mock.calls[0]?.arguments, ["MCP tool failed (list_translations):", fault]);
+  });
+
   it("list_translations includes WLC in mocked API data and attaches typed structuredContent with direction/script", async () => {
     const { fetchApi } = createRouteMockFetchApi((path) => {
       if (path === "/translations") {
