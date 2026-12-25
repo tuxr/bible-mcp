@@ -1,9 +1,8 @@
 import {
-  CROSS_REF_MAX_LIMIT,
-  CROSS_REF_MAX_OFFSET,
-  normalizeLexiconId as normalizeContractLexiconId,
+  normalizeLexiconId,
   type ConcordanceSource,
-  type LexiconEntry,
+  type CrossReferencesApiResponse,
+  type LexiconOccurrencesApiResponse,
   type RefVersification,
 } from "./scripture-contracts.ts";
 
@@ -15,63 +14,14 @@ export interface ApiError {
   retryAfterSeconds?: number;
 }
 
-const errorHttpStatuses = new WeakMap<ApiError, number>();
-
-/** Return the upstream HTTP status recorded for an ApiError returned by fetchApi, if any. */
-export function getApiErrorHttpStatus(error: ApiError): number | undefined {
-  return errorHttpStatuses.get(error);
-}
-
-export type LexiconSource = ConcordanceSource;
-export type { LexiconEntry, RefVersification };
-
-export const SINGLE_TESTAMENT_TRANSLATIONS = new Set<string>([
+export const CROSS_REFERENCES_FALLBACK_TRANSLATIONS = new Set<string>([
   "wlc",
   "sblgnt",
   "tcgnt",
-]);
-export const CROSS_REFERENCES_FALLBACK_TRANSLATIONS = new Set<string>([
-  ...SINGLE_TESTAMENT_TRANSLATIONS,
   "brenton",
   "lxx",
 ]);
 export const CROSS_REFERENCES_FALLBACK_TRANSLATION = "bsb";
-export const CROSS_REFERENCES_MAX_LIMIT = CROSS_REF_MAX_LIMIT;
-export const CROSS_REFERENCES_MAX_OFFSET = CROSS_REF_MAX_OFFSET;
-
-export interface CrossReferenceItem {
-  book?: string;
-  book_name?: string;
-  chapter?: number;
-  verse_start?: number;
-  verse_end?: number;
-  votes?: number;
-  reference: string;
-  text: string | null;
-  text_translation?: string | null;
-  preview_truncated?: boolean;
-  wlc_chapter?: number;
-  wlc_chapter_end?: number;
-  wlc_verse_start?: number;
-  wlc_verse_end?: number;
-}
-
-export interface CrossReferencesResponse {
-  reference: string;
-  book?: string;
-  book_name?: string;
-  chapter?: number;
-  verse?: number;
-  translation: string;
-  limit?: number;
-  offset?: number;
-  has_more: boolean;
-  numbering_differs?: boolean;
-  english_chapter?: number;
-  english_verse?: number;
-  attribution?: string[];
-  references: CrossReferenceItem[];
-}
 
 export interface CrossReferencesOptions {
   translation?: string;
@@ -80,45 +30,9 @@ export interface CrossReferencesOptions {
   refVersification?: RefVersification;
 }
 
-export interface LexiconBookCount {
-  bookId: string;
-  bookName: string;
-  verseCount: number;
-  occurrenceCount: number;
-}
-
-export interface LexiconOccurrence {
-  bookId: string;
-  bookName: string;
-  chapter: number;
-  verse: number;
-  sourceChapter: number;
-  sourceVerse: number;
-  text: string;
-  gloss: string;
-  matchCount: number;
-  unmapped?: boolean;
-}
-
-export interface LexiconOccurrencesResponse {
-  entry: LexiconEntry;
-  source: LexiconSource;
-  translation: string;
-  totalVerses: number;
-  totalOccurrences: number;
-  highFrequency: boolean;
-  bookFilter: string | null;
-  filteredVerses: number;
-  limit: number;
-  offset: number;
-  books: LexiconBookCount[];
-  occurrences: LexiconOccurrence[];
-  attribution: string;
-}
-
 export interface LexiconOccurrencesOptions {
   translation?: string;
-  source?: LexiconSource;
+  source?: ConcordanceSource;
   book?: string;
   limit?: number;
   offset?: number;
@@ -133,34 +47,23 @@ export interface CacheLimits {
   metadata?: number;
   content?: number;
   search?: number;
-  metadataTtlMs?: number;
-  metadataMaxTtlMs?: number;
-  contentTtlMs?: number;
-  contentMaxTtlMs?: number;
   searchTtlMs?: number;
-  searchMaxTtlMs?: number;
-  metadataMaxBytes?: number;
   contentMaxBytes?: number;
-  searchMaxBytes?: number;
 }
 
 export interface FetchApiOptions {
   /** Max automatic retries after HTTP 429 (default 2 → 3 total attempts). */
   maxRateLimitRetries?: number;
-  /** Base delay for exponential backoff when Retry-After is absent (default 500ms). */
-  retryBaseDelayMs?: number;
-  /** Cap per-retry wait time and max Retry-After eligible for auto-retry (default 5000ms). */
+  /** Max Retry-After eligible for auto-retry (default 5000ms). */
   maxRetryDelayMs?: number;
   /** Injectable sleep for tests; defaults to setTimeout-based delay. */
   sleep?: (ms: number) => Promise<void>;
   /** Enable bounded in-isolate LRU caching for immutable/stable endpoints (default true). */
   enableCache?: boolean;
-  /** Override cache sizes, TTLs, and byte caps (mainly for tests). */
+  /** Override cache sizes, the search TTL and the content byte cap (for tests). */
   cacheLimits?: CacheLimits;
   /** Injectable clock for TTL/deadline tests; defaults to Date.now. */
   now?: () => number;
-  /** End-user client IP (from cf-connecting-ip) to forward as X-Lucet-Client-IP. */
-  clientIp?: string;
   /** Bounded timeout in ms per upstream attempt (default 15000ms). */
   timeoutMs?: number;
   /** Overall deadline in ms across all attempts and retry sleeps (default 20000ms). */
@@ -178,7 +81,6 @@ export interface FetchApiRequestOptions {
 
 export const DEFAULT_BIBLE_API_URL = "http://localhost:8787";
 export const DEFAULT_MAX_RATE_LIMIT_RETRIES = 2;
-export const DEFAULT_RETRY_BASE_DELAY_MS = 500;
 export const DEFAULT_MAX_RETRY_DELAY_MS = 5000;
 export const DEFAULT_FETCH_TIMEOUT_MS = 15_000;
 export const DEFAULT_TOTAL_TIMEOUT_MS = 20_000;
@@ -255,15 +157,6 @@ interface CacheEntry {
 
 type CacheBucket = "metadata" | "content" | "search";
 
-function estimateValueBytes(value: unknown): number {
-  try {
-    const serialized = JSON.stringify(value);
-    return serialized ? serialized.length * 2 : 0;
-  } catch {
-    return 0;
-  }
-}
-
 class BoundedLruCache {
   private readonly store = new Map<string, CacheEntry>();
   private readonly maxEntries: number;
@@ -324,19 +217,10 @@ class BoundedLruCache {
     return entry.value;
   }
 
-  set(
-    key: string,
-    value: unknown,
-    options?: { ttlMs?: number; approxValueBytes?: number }
-  ): void {
+  set(key: string, value: unknown, ttlMs: number, valueBytes: number): void {
     if (this.maxEntries <= 0 || this.maxBytes <= 0) return;
-    const ttlMs = options?.ttlMs ?? Math.min(this.defaultTtlMs, this.maxTtlMs);
     if (ttlMs <= 0) return;
 
-    const valueBytes =
-      options?.approxValueBytes !== undefined
-        ? Math.max(0, options.approxValueBytes)
-        : estimateValueBytes(value);
     const entryBytes = key.length * 2 + valueBytes;
 
     const existing = this.store.get(key);
@@ -564,10 +448,6 @@ export function apiErrorFromBody(body: unknown, fallback: string): ApiError {
   return { error: fallback };
 }
 
-export function isRateLimitError(data: ApiError): boolean {
-  return data.rateLimited === true;
-}
-
 /** Parse Retry-After as delay-seconds or HTTP-date per RFC 7231. */
 export function parseRetryAfter(header: string | null): number | undefined {
   if (!header) {
@@ -616,11 +496,7 @@ export function formatRateLimitMessage(
   return message;
 }
 
-function rateLimitErrorFromResponse(
-  response: Response,
-  body: unknown,
-  _text: string
-): ApiError {
+function rateLimitErrorFromResponse(response: Response, body: unknown): ApiError {
   const retryAfterSeconds = parseRetryAfter(response.headers.get("Retry-After"));
   const apiDetail = isApiError(body) ? body.error : undefined;
 
@@ -662,7 +538,7 @@ const NOT_FOUND_MESSAGES = new Set([
   "Not Found",
 ]);
 
-const TESTAMENT_LABELS: Record<string, string> = {
+export const TESTAMENT_LABELS: Record<string, string> = {
   OT: "Old Testament",
   NT: "New Testament",
   AP: "Apocrypha",
@@ -800,27 +676,6 @@ export function shouldRetryRateLimit(
   );
 }
 
-/**
- * Compute wait time before retrying a 429, honoring Retry-After with a cap.
- * User-facing retryAfterSeconds may exceed actual sleep when Retry-After is large;
- * we cap per-retry delay to stay within Worker CPU limits.
- */
-export function computeRetryDelayMs(
-  retryAfterSeconds: number | undefined,
-  attempt: number,
-  options?: { retryBaseDelayMs?: number; maxRetryDelayMs?: number }
-): number {
-  const baseDelayMs = options?.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS;
-  const maxDelayMs = options?.maxRetryDelayMs ?? DEFAULT_MAX_RETRY_DELAY_MS;
-
-  if (retryAfterSeconds !== undefined) {
-    return Math.min(Math.max(0, retryAfterSeconds) * 1000, maxDelayMs);
-  }
-
-  const exponentialDelay = baseDelayMs * 2 ** attempt;
-  return Math.min(exponentialDelay, maxDelayMs);
-}
-
 interface FetchOnceOptions {
   clientIp?: string;
   timeoutMs: number;
@@ -858,57 +713,6 @@ function abortedSignalError(signal?: AbortSignal): ApiError {
   return { error: GENERIC_ABORTED, aborted: true };
 }
 
-function combineAbortSignals(
-  callerSignal: AbortSignal | undefined,
-  timeoutMs: number
-): { signal: AbortSignal | undefined; cleanup: () => void } {
-  const timeoutSignal =
-    timeoutMs > 0 &&
-    typeof AbortSignal !== "undefined" &&
-    typeof AbortSignal.timeout === "function"
-      ? AbortSignal.timeout(timeoutMs)
-      : undefined;
-
-  if (!callerSignal) {
-    return { signal: timeoutSignal, cleanup: () => {} };
-  }
-  if (!timeoutSignal) {
-    return { signal: callerSignal, cleanup: () => {} };
-  }
-  if (typeof AbortSignal.any === "function") {
-    return {
-      signal: AbortSignal.any([callerSignal, timeoutSignal]),
-      cleanup: () => {},
-    };
-  }
-
-  const controller = new AbortController();
-  const forwardAbort = (source: AbortSignal) => {
-    if (!controller.signal.aborted) {
-      controller.abort(source.reason);
-    }
-  };
-  const onCallerAbort = () => forwardAbort(callerSignal);
-  const onTimeoutAbort = () => forwardAbort(timeoutSignal);
-
-  if (callerSignal.aborted) {
-    onCallerAbort();
-  } else if (timeoutSignal.aborted) {
-    onTimeoutAbort();
-  } else {
-    callerSignal.addEventListener("abort", onCallerAbort, { once: true });
-    timeoutSignal.addEventListener("abort", onTimeoutAbort, { once: true });
-  }
-
-  return {
-    signal: controller.signal,
-    cleanup: () => {
-      callerSignal.removeEventListener("abort", onCallerAbort);
-      timeoutSignal.removeEventListener("abort", onTimeoutAbort);
-    },
-  };
-}
-
 async function fetchOnce<T>(
   env: BibleApiEnv,
   fetchImpl: typeof fetch,
@@ -919,64 +723,54 @@ async function fetchOnce<T>(
     return { data: abortedSignalError(options.signal) };
   }
 
+  const timeoutSignal = AbortSignal.timeout(options.timeoutMs);
+  const signal = options.signal
+    ? AbortSignal.any([options.signal, timeoutSignal])
+    : timeoutSignal;
+  const init: RequestInit = { signal };
   const trimmedClientIp = options.clientIp?.trim();
-  const { signal, cleanup } = combineAbortSignals(options.signal, options.timeoutMs);
-
-  const init: RequestInit = {};
   if (trimmedClientIp) {
     init.headers = { "X-Lucet-Client-IP": trimmedClientIp };
   }
-  if (signal) {
-    init.signal = signal;
-  }
-  const hasInit = init.headers !== undefined || init.signal !== undefined;
 
   let response: Response;
+  try {
+    if (env.BIBLE_API) {
+      // Service binding: direct Worker-to-Worker communication (same Cloudflare account)
+      // The URL host doesn't matter for service bindings - it's routed internally
+      response = await env.BIBLE_API.fetch(`https://internal/v1${path}`, init);
+    } else {
+      // Self-hosted HTTP API (cross-account or local development)
+      const baseUrl = (env.BIBLE_API_URL || DEFAULT_BIBLE_API_URL).replace(/\/+$/, "");
+      response = await fetchImpl(`${baseUrl}/v1${path}`, init);
+    }
+  } catch (err) {
+    if (options.signal?.aborted) {
+      return { data: abortedSignalError(options.signal) };
+    }
+    if (isTimeoutError(err) || isTimeoutError(signal.reason)) {
+      return { data: { error: GENERIC_TIMEOUT, retryable: true } };
+    }
+    if (isAbortError(err)) {
+      return { data: { error: GENERIC_ABORTED, aborted: true } };
+    }
+    return { data: { error: GENERIC_UNREACHABLE, retryable: true } };
+  }
+
   let text: string;
   try {
-    try {
-      if (env.BIBLE_API) {
-        // Service binding: direct Worker-to-Worker communication (same Cloudflare account)
-        // The URL host doesn't matter for service bindings - it's routed internally
-        const url = `https://internal/v1${path}`;
-        response = hasInit
-          ? await env.BIBLE_API.fetch(url, init)
-          : await env.BIBLE_API.fetch(url);
-      } else {
-        // Self-hosted HTTP API (cross-account or local development)
-        const baseUrl = (env.BIBLE_API_URL || DEFAULT_BIBLE_API_URL).replace(/\/+$/, "");
-        const url = `${baseUrl}/v1${path}`;
-        response = hasInit ? await fetchImpl(url, init) : await fetchImpl(url);
-      }
-    } catch (err) {
-      if (options.signal?.aborted) {
-        return { data: abortedSignalError(options.signal) };
-      }
-      if (isTimeoutError(err) || isTimeoutError(signal?.reason)) {
-        return { data: { error: GENERIC_TIMEOUT, retryable: true } };
-      }
-      if (isAbortError(err)) {
-        return { data: { error: GENERIC_ABORTED, aborted: true } };
-      }
-      return { data: { error: GENERIC_UNREACHABLE, retryable: true } };
+    text = await response.text();
+  } catch (err) {
+    if (options.signal?.aborted) {
+      return { data: abortedSignalError(options.signal) };
     }
-
-    try {
-      text = await response.text();
-    } catch (err) {
-      if (options.signal?.aborted) {
-        return { data: abortedSignalError(options.signal) };
-      }
-      if (isTimeoutError(err) || isTimeoutError(signal?.reason)) {
-        return { data: { error: GENERIC_TIMEOUT, retryable: true } };
-      }
-      if (isAbortError(err)) {
-        return { data: { error: GENERIC_ABORTED, aborted: true } };
-      }
-      return { data: { error: GENERIC_READ_FAILED, retryable: true } };
+    if (isTimeoutError(err) || isTimeoutError(signal.reason)) {
+      return { data: { error: GENERIC_TIMEOUT, retryable: true } };
     }
-  } finally {
-    cleanup();
+    if (isAbortError(err)) {
+      return { data: { error: GENERIC_ABORTED, aborted: true } };
+    }
+    return { data: { error: GENERIC_READ_FAILED, retryable: true } };
   }
 
   let body: unknown;
@@ -989,30 +783,19 @@ async function fetchOnce<T>(
         httpStatus: response.status,
       };
     }
-    if (response.status === 429) {
-      const rlError = rateLimitErrorFromResponse(response, null, text);
-      errorHttpStatuses.set(rlError, response.status);
-      return {
-        data: rlError,
-        httpStatus: response.status,
-      };
-    }
     // Use the same status policy for plain-text and structured HTTP errors.
     body = null;
   }
 
   if (!response.ok) {
     if (response.status === 429) {
-      const rlError = rateLimitErrorFromResponse(response, body, text);
-      errorHttpStatuses.set(rlError, response.status);
       return {
-        data: rlError,
+        data: rateLimitErrorFromResponse(response, body),
         httpStatus: response.status,
       };
     }
     const error = apiErrorFromBody(body, friendlyHttpStatusMessage(response.status));
     if (response.status === 408 || response.status >= 500) error.retryable = true;
-    errorHttpStatuses.set(error, response.status);
     return { data: error, httpStatus: response.status };
   }
 
@@ -1052,13 +835,6 @@ export function friendlyHttpStatusMessage(status: number): string {
       return GENERIC_NOT_FOUND;
     case 408:
       return GENERIC_TIMEOUT;
-    case 429:
-      return "Rate limit exceeded. Please try again later.";
-    case 500:
-    case 502:
-    case 503:
-    case 504:
-      return GENERIC_UNAVAILABLE;
     default:
       if (status >= 500) {
         return GENERIC_UNAVAILABLE;
@@ -1081,51 +857,38 @@ export function createFetchApi(
   options: FetchApiOptions = {}
 ): FetchApi {
   const maxRateLimitRetries = options.maxRateLimitRetries ?? DEFAULT_MAX_RATE_LIMIT_RETRIES;
-  const retryBaseDelayMs = options.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS;
   const maxRetryDelayMs = options.maxRetryDelayMs ?? DEFAULT_MAX_RETRY_DELAY_MS;
   const timeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
   const totalTimeoutMs =
     options.totalTimeoutMs ?? Math.max(DEFAULT_TOTAL_TIMEOUT_MS, timeoutMs);
-  const defaultClientIp = options.clientIp;
   const defaultSignal = options.signal;
   const customSleep = options.sleep;
   const enableCache = options.enableCache ?? true;
   const now = options.now ?? Date.now;
 
-  const metadataTtlMs = options.cacheLimits?.metadataTtlMs ?? DEFAULT_METADATA_CACHE_TTL_MS;
-  const metadataMaxTtlMs =
-    options.cacheLimits?.metadataMaxTtlMs ??
-    Math.max(DEFAULT_METADATA_CACHE_MAX_TTL_MS, metadataTtlMs);
-  const contentTtlMs = options.cacheLimits?.contentTtlMs ?? DEFAULT_CONTENT_CACHE_TTL_MS;
-  const contentMaxTtlMs =
-    options.cacheLimits?.contentMaxTtlMs ??
-    Math.max(DEFAULT_CONTENT_CACHE_MAX_TTL_MS, contentTtlMs);
   const searchTtlMs = options.cacheLimits?.searchTtlMs ?? DEFAULT_SEARCH_CACHE_TTL_MS;
-  const searchMaxTtlMs =
-    options.cacheLimits?.searchMaxTtlMs ??
-    Math.max(DEFAULT_SEARCH_CACHE_MAX_TTL_MS, searchTtlMs);
 
   const caches: Record<CacheBucket, BoundedLruCache> | null = enableCache
     ? {
         metadata: new BoundedLruCache({
           maxEntries: options.cacheLimits?.metadata ?? DEFAULT_METADATA_CACHE_MAX,
-          maxBytes: options.cacheLimits?.metadataMaxBytes ?? DEFAULT_METADATA_CACHE_MAX_BYTES,
-          defaultTtlMs: metadataTtlMs,
-          maxTtlMs: metadataMaxTtlMs,
+          maxBytes: DEFAULT_METADATA_CACHE_MAX_BYTES,
+          defaultTtlMs: DEFAULT_METADATA_CACHE_TTL_MS,
+          maxTtlMs: DEFAULT_METADATA_CACHE_MAX_TTL_MS,
           now,
         }),
         content: new BoundedLruCache({
           maxEntries: options.cacheLimits?.content ?? DEFAULT_CONTENT_CACHE_MAX,
           maxBytes: options.cacheLimits?.contentMaxBytes ?? DEFAULT_CONTENT_CACHE_MAX_BYTES,
-          defaultTtlMs: contentTtlMs,
-          maxTtlMs: contentMaxTtlMs,
+          defaultTtlMs: DEFAULT_CONTENT_CACHE_TTL_MS,
+          maxTtlMs: DEFAULT_CONTENT_CACHE_MAX_TTL_MS,
           now,
         }),
         search: new BoundedLruCache({
           maxEntries: options.cacheLimits?.search ?? DEFAULT_SEARCH_CACHE_MAX,
-          maxBytes: options.cacheLimits?.searchMaxBytes ?? DEFAULT_SEARCH_CACHE_MAX_BYTES,
+          maxBytes: DEFAULT_SEARCH_CACHE_MAX_BYTES,
           defaultTtlMs: searchTtlMs,
-          maxTtlMs: searchMaxTtlMs,
+          maxTtlMs: Math.max(DEFAULT_SEARCH_CACHE_MAX_TTL_MS, searchTtlMs),
           now,
         }),
       }
@@ -1261,18 +1024,11 @@ export function createFetchApi(
 
   async function fetchWithRetries<T>(
     path: string,
-    requestOptions?: FetchApiRequestOptions,
-    explicitDeadline?: number | null
+    requestOptions: FetchApiRequestOptions | undefined,
+    deadline: number | null
   ): Promise<FetchOnceOutcome<T>> {
     let lastRateLimitError: ApiError | undefined;
     const callerSignal = requestOptions?.signal ?? defaultSignal;
-    const clientIp = requestOptions?.clientIp ?? defaultClientIp;
-    const deadline =
-      explicitDeadline !== undefined
-        ? explicitDeadline
-        : totalTimeoutMs > 0
-          ? now() + totalTimeoutMs
-          : null;
 
     for (let attempt = 0; attempt <= maxRateLimitRetries; attempt++) {
       if (callerSignal?.aborted) {
@@ -1292,13 +1048,13 @@ export function createFetchApi(
       }
 
       const outcome = await fetchOnce<T>(env, fetchImpl, path, {
-        clientIp,
+        clientIp: requestOptions?.clientIp,
         timeoutMs: attemptTimeoutMs,
         signal: callerSignal,
       });
       const result = outcome.data;
 
-      if (!isApiError(result) || !isRateLimitError(result)) {
+      if (!isApiError(result) || result.rateLimited !== true) {
         return outcome;
       }
 
@@ -1315,10 +1071,7 @@ export function createFetchApi(
         break;
       }
 
-      const delayMs = computeRetryDelayMs(result.retryAfterSeconds, attempt, {
-        retryBaseDelayMs,
-        maxRetryDelayMs,
-      });
+      const delayMs = result.retryAfterSeconds! * 1000;
 
       if (deadline !== null) {
         const remainingBeforeSleep = deadline - now();
@@ -1385,10 +1138,8 @@ export function createFetchApi(
         if (caches && bucket && !isApiError(outcome.data)) {
           const ttlMs = caches[bucket].resolveTtlMs(outcome.cacheControl);
           if (ttlMs !== null) {
-            caches[bucket].set(cacheKey, outcome.data, {
-              ttlMs,
-              approxValueBytes: outcome.rawBytes,
-            });
+            // fetchOnce sets rawBytes on every outcome that is not an error
+            caches[bucket].set(cacheKey, outcome.data, ttlMs, outcome.rawBytes!);
           }
         }
         return outcome;
@@ -1406,15 +1157,6 @@ export function createFetchApi(
 
     return (await promise).data;
   };
-}
-
-/**
- * Normalize a Strong's lexicon ID (e.g., "g0025" → "G25", "h1254a" → "H1254A").
- * Delegates to the canonical implementation in scripture-contracts.ts.
- * Returns undefined for invalid IDs.
- */
-export function normalizeLexiconId(raw: string): string | undefined {
-  return normalizeContractLexiconId(raw) ?? undefined;
 }
 
 export function buildLexiconOccurrencesPath(
@@ -1438,14 +1180,9 @@ export function buildLexiconOccurrencesPath(
 export function getLexiconOccurrences(
   fetchApi: FetchApi,
   id: string,
-  options: LexiconOccurrencesOptions = {},
-  clientIp?: string
-): Promise<LexiconOccurrencesResponse | ApiError> {
-  const path = buildLexiconOccurrencesPath(id, options);
-  const requestOptions: FetchApiRequestOptions | undefined = clientIp
-    ? { clientIp }
-    : undefined;
-  return fetchApi<LexiconOccurrencesResponse>(path, requestOptions);
+  options: LexiconOccurrencesOptions = {}
+): Promise<LexiconOccurrencesApiResponse | ApiError> {
+  return fetchApi<LexiconOccurrencesApiResponse>(buildLexiconOccurrencesPath(id, options));
 }
 
 export function buildCrossReferencesPath(
@@ -1480,12 +1217,7 @@ export function buildCrossReferencesPath(
 export function getCrossReferences(
   fetchApi: FetchApi,
   reference: string,
-  options: CrossReferencesOptions = {},
-  clientIp?: string
-): Promise<CrossReferencesResponse | ApiError> {
-  const path = buildCrossReferencesPath(reference, options);
-  const requestOptions: FetchApiRequestOptions | undefined = clientIp
-    ? { clientIp }
-    : undefined;
-  return fetchApi<CrossReferencesResponse>(path, requestOptions);
+  options: CrossReferencesOptions = {}
+): Promise<CrossReferencesApiResponse | ApiError> {
+  return fetchApi<CrossReferencesApiResponse>(buildCrossReferencesPath(reference, options));
 }

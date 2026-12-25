@@ -6,7 +6,6 @@ import {
   buildLexiconOccurrencesPath,
   canonicalizeCacheKey,
   classifyCacheBucket,
-  computeRetryDelayMs,
   createFetchApi,
   DEFAULT_CONTENT_CACHE_MAX_TTL_MS,
   DEFAULT_CONTENT_CACHE_TTL_MS,
@@ -24,12 +23,15 @@ import {
   GENERIC_TIMEOUT,
   GENERIC_UNREACHABLE,
   GENERIC_UNAVAILABLE,
-  getApiErrorHttpStatus,
   isApiError,
   parseCacheControl,
   parseRetryAfter,
   shouldRetryRateLimit,
 } from "./api-client.ts";
+import type {
+  CrossReferencesApiResponse,
+  LexiconOccurrencesApiResponse,
+} from "./scripture-contracts.ts";
 import { createTestFetchApi, mockResponse } from "./test-helpers.ts";
 
 describe("isApiError", () => {
@@ -234,7 +236,6 @@ describe("friendlyHttpStatusMessage", () => {
     [403, "Access denied"],
     [404, GENERIC_NOT_FOUND],
     [408, "The request timed out"],
-    [429, "Rate limit exceeded. Please try again later."],
     [500, GENERIC_UNAVAILABLE],
     [502, GENERIC_UNAVAILABLE],
     [503, GENERIC_UNAVAILABLE],
@@ -293,34 +294,6 @@ describe("apiErrorFromBody", () => {
     assert.deepEqual(apiErrorFromBody({ error: 123 }, "fallback"), {
       error: "fallback",
     });
-  });
-});
-
-describe("computeRetryDelayMs", () => {
-  it("uses Retry-After seconds converted to milliseconds", () => {
-    assert.equal(computeRetryDelayMs(3, 0), 3000);
-  });
-
-  it("caps Retry-After delay at maxRetryDelayMs", () => {
-    assert.equal(
-      computeRetryDelayMs(120, 0, { maxRetryDelayMs: 5000 }),
-      5000
-    );
-  });
-
-  it("uses exponential backoff when Retry-After is absent", () => {
-    assert.equal(
-      computeRetryDelayMs(undefined, 0, { retryBaseDelayMs: 500 }),
-      500
-    );
-    assert.equal(
-      computeRetryDelayMs(undefined, 1, { retryBaseDelayMs: 500 }),
-      1000
-    );
-    assert.equal(
-      computeRetryDelayMs(undefined, 2, { retryBaseDelayMs: 500, maxRetryDelayMs: 1200 }),
-      1200
-    );
   });
 });
 
@@ -965,7 +938,7 @@ describe("createFetchApi client IP forwarding and upstream timeout", () => {
       async () => {
         throw new Error("public fetch should not be used");
       },
-      { clientIp: "198.51.100.1" },
+      {},
       {
         BIBLE_API: {
           fetch: async (_input: RequestInfo | URL, init?: RequestInit) => {
@@ -981,7 +954,7 @@ describe("createFetchApi client IP forwarding and upstream timeout", () => {
       }
     );
 
-    await fetchApi("/random");
+    await fetchApi("/random", { clientIp: "198.51.100.1" });
     await fetchApi("/random", { clientIp: "203.0.113.9" });
 
     assert.deepEqual(receivedHeaders, ["198.51.100.1", "203.0.113.9"]);
@@ -998,11 +971,10 @@ describe("createFetchApi client IP forwarding and upstream timeout", () => {
           statusText: "OK",
           body: '{"ok":true}',
         });
-      },
-      { clientIp: "   " }
+      }
     );
 
-    await fetchApi("/random");
+    await fetchApi("/random", { clientIp: "   " });
     assert.equal(sawHeader, false);
   });
 
@@ -1511,10 +1483,6 @@ describe("Phase 1 M1: Cache-Control respect, bounded TTLs, byte-size eviction, a
       fetchApi("/verses/Genesis%201:1"),
     ]);
     assert.deepEqual(badTranslation, { error: "Invalid parameter" });
-    assert.equal(
-      isApiError(badTranslation) ? getApiErrorHttpStatus(badTranslation) : undefined,
-      400
-    );
     assert.deepEqual(goodVerse, { reference: "John 3:16" });
 
     // footnotes=1 and footnotes=0 stay strictly separated from omitted footnotes

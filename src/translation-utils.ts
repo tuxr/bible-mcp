@@ -1,7 +1,3 @@
-// =============================================================================
-// Translation & RTL utilities (shared by MCP server and Bible Reader UI)
-// =============================================================================
-
 import {
   isRtlLanguage,
   languageDirection,
@@ -74,14 +70,11 @@ export function hasReaderVerses(data: unknown): data is ReaderContentWithVerses 
 }
 
 /** Resolve text direction for a translation, honoring explicit `direction`/`script` capabilities and BCP-47 language tags. */
-export function resolveTranslationDirection(
-  translation: TranslationLike,
-  language?: string
-): TextDirection {
+export function resolveTranslationDirection(translation: TranslationLike): TextDirection {
   if (translation.direction === "rtl" || translation.direction === "ltr") {
     return translation.direction;
   }
-  const lang = language ?? translation.language;
+  const lang = translation.language;
   if (lang && lang.trim()) {
     return languageDirection(lang);
   }
@@ -92,14 +85,11 @@ export function resolveTranslationDirection(
 }
 
 /** Resolve ISO 15924 script code for a translation, honoring explicit `script` capability when present. */
-export function resolveTranslationScript(
-  translation: TranslationLike,
-  language?: string
-): string {
+export function resolveTranslationScript(translation: TranslationLike): string {
   if (translation.script && translation.script.trim()) {
     return translation.script.trim();
   }
-  const lang = language ?? translation.language;
+  const lang = translation.language;
   if (lang && lang.trim()) {
     return languageScript(lang);
   }
@@ -107,11 +97,8 @@ export function resolveTranslationScript(
 }
 
 /** Detect RTL from translation capability metadata, BCP-47 language code, or known RTL ID fallback. */
-export function isRtlTranslation(
-  translation: TranslationLike,
-  language?: string
-): boolean {
-  return resolveTranslationDirection(translation, language) === "rtl";
+export function isRtlTranslation(translation: TranslationLike): boolean {
+  return resolveTranslationDirection(translation) === "rtl";
 }
 
 /**
@@ -243,18 +230,16 @@ export function parseTranslationsList(text: string): ParsedTranslation[] {
 
 export function readerStructuredContent(
   base: Record<string, unknown>,
-  translation: TranslationLike,
-  language?: string
+  translation: TranslationLike
 ) {
-  const resolvedLanguage = language ?? translation.language;
-  const direction = resolveTranslationDirection(translation, resolvedLanguage);
-  const script = resolveTranslationScript(translation, resolvedLanguage);
+  const direction = resolveTranslationDirection(translation);
+  const script = resolveTranslationScript(translation);
   return {
     ...base,
     translation,
     direction,
     script,
-    language: resolvedLanguage ?? (direction === "rtl" ? "he" : "en"),
+    language: translation.language ?? (direction === "rtl" ? "he" : "en"),
   };
 }
 

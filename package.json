@@ -11,8 +11,7 @@
     "inspect": "npx @modelcontextprotocol/inspector@latest",
     "test": "node --experimental-strip-types --test \"src/**/*.test.ts\"",
     "test:coverage": "node --experimental-strip-types --experimental-test-coverage --test \"src/**/*.test.ts\"",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
-    "typecheck:test": "tsc --noEmit -p tsconfig.test.json"
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json"
   },
   "dependencies": {
     "@modelcontextprotocol/ext-apps": "^2.2.0",

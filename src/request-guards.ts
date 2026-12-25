@@ -105,23 +105,14 @@ export async function readBodyCapped(
   const chunks: Uint8Array[] = [];
   const drainLimit = Math.max(maxBytes, maxDrainBytes);
   let total = 0;
-  let tooLarge = false;
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
       total += value.byteLength;
-      if (tooLarge) {
-        if (total > drainLimit) {
-          await reader.cancel().catch(() => {});
-          return null;
-        }
-        continue;
-      }
       if (total > maxBytes) {
         // Keep reading up to drainLimit without buffering so small overages get a
         // clean 413 instead of a connection reset, then cancel larger streams.
-        tooLarge = true;
         chunks.length = 0;
         if (total > drainLimit) {
           await reader.cancel().catch(() => {});
@@ -132,12 +123,12 @@ export async function readBodyCapped(
       chunks.push(value);
     }
   } catch (err) {
-    if (tooLarge) return null;
+    if (total > maxBytes) return null;
     throw err;
   } finally {
     reader.releaseLock();
   }
-  if (tooLarge) {
+  if (total > maxBytes) {
     return null;
   }
 

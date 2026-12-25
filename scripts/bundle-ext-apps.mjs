@@ -39,10 +39,6 @@ const result = esbuild.buildSync({
   write: false,
 });
 
-if (result.errors.length > 0 || result.outputFiles.length !== 1) {
-  throw new Error("Failed to bundle @modelcontextprotocol/ext-apps");
-}
-
 // Defensively neutralize HTML script-closing (`</script`) and HTML comment (`<!--`)
 // sequences before inline embedding inside `<script type="module">`. The current
 // esbuild output contains neither, and bible-reader-html.test.ts verifies both

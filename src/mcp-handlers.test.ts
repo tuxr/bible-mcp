@@ -936,42 +936,8 @@ describe("MCP tool annotations, new tools, prompts, and resources", () => {
     assert.match(text, /WLC: Unavailable \(John is not available in wlc\)/);
   });
 
-  it("compare_translations falls back to parallel per-translation fetches only on legacy single-translation shape and fails fast in 1 fetch on HTTP 400", async () => {
-    // 1. Legacy upstream ignores ?translations= and returns a single VerseResponse shape
-    const legacyMock = createRouteMockFetchApi((path) => {
-      if (path.includes("translations=")) {
-        return MOCK_WEB_VERSE_RESPONSE;
-      }
-      if (path.includes("translation=bsb")) {
-        return {
-          ...MOCK_WEB_VERSE_RESPONSE,
-          translation: { id: "bsb", name: "Berean Standard Bible", language: "en" },
-          text: "For God so loved the world that He gave His one and only Son.",
-        };
-      }
-      if (path.includes("translation=kjv")) {
-        return MOCK_KJV_VERSE_RESPONSE;
-      }
-      if (path.includes("translation=wlc")) {
-        return "NOT_FOUND";
-      }
-      return "NOT_FOUND";
-    });
-
-    const legacyResult = await callMcpTool(
-      createServer(legacyMock.fetchApi),
-      "compare_translations",
-      { reference: "John 3:16", translations: ["BSB", "kjv", "wlc"] }
-    );
-    assert.equal(legacyResult.isError, undefined);
-    const legacyText = (legacyResult.content as Array<{ type: string; text: string }>)[0].text;
-    assert.match(legacyText, /BSB \(Berean Standard Bible\)/);
-    assert.match(legacyText, /KJV \(King James Version\)/);
-    assert.match(legacyText, /WLC: Unavailable/);
-    // 1 batch probe + 3 fallback calls
-    assert.equal(legacyMock.requestedPaths.length, 4);
-
-    // 2. Upstream HTTP 400 (invalid reference or over-budget range) MUST fail fast in exactly 1 fetch
+  it("compare_translations fails fast in 1 fetch on HTTP 400", async () => {
+    // Upstream HTTP 400 (invalid reference or over-budget range) MUST fail fast in exactly 1 fetch
     const badRequestPaths: string[] = [];
     const badRequestFetchApi = createTestFetchApi(async (input) => {
       const url = new URL(String(input));
@@ -997,6 +963,40 @@ describe("MCP tool annotations, new tools, prompts, and resources", () => {
       /Request exceeds maximum of 200 verses/
     );
     assert.equal(badRequestPaths.length, 1);
+  });
+
+  it("compare_translations does not read a quoted reference in an HTTP 400 as an unknown edition", async () => {
+    let calls = 0;
+    const fetchApi = createTestFetchApi(async () => {
+      calls++;
+      return new Response(
+        JSON.stringify({ error: 'Could not parse reference: "Translation not found: kjv"' }),
+        { status: 400, headers: { "Content-Type": "application/json" } }
+      );
+    });
+    const result = await callMcpTool(createServer(fetchApi), "compare_translations", {
+      reference: "Translation not found: kjv",
+      translations: ["bsb", "web", "kjv"],
+    });
+    assert.equal(result.isError, true);
+    assert.equal(calls, 1);
+  });
+
+  it("compare_translations reports an answer without editions as an error", async () => {
+    const fetchApi = createTestFetchApi(async () =>
+      new Response(JSON.stringify({ reference: "John 3:16", verses: [] }), {
+        headers: { "Content-Type": "application/json" },
+      })
+    );
+    const result = await callMcpTool(createServer(fetchApi), "compare_translations", {
+      reference: "John 3:16",
+      translations: ["bsb", "web"],
+    });
+    assert.equal(result.isError, true);
+    assert.match(
+      (result.content as Array<{ type: string; text: string }>)[0].text,
+      /^Error: Received an invalid response from Bible API/
+    );
   });
 
   it("compare_translations preserves partial results when one translation ID returns 404 Translation not found", async () => {
