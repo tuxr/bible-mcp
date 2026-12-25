@@ -53,7 +53,7 @@ describe("hasReaderVerses", () => {
 });
 
 describe("Bible reader accessibility markup", () => {
-  it("gives the edition grid a full row, active state and reduced-motion treatment", () => {
+  it("gives the edition grid an active state and reduced-motion treatment", () => {
     assert.match(BIBLE_READER_HTML, /btn\.setAttribute\("aria-pressed", String\(currentTranslation === t\.id\)\)/);
     assert.match(BIBLE_READER_HTML, /<dialog[^>]+aria-labelledby="menuHeading"/);
     assert.match(BIBLE_READER_HTML, /prefers-reduced-motion: reduce/);

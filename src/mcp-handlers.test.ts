@@ -234,6 +234,12 @@ describe("MCP tool handlers (integration)", () => {
 });
 
 describe("MCP translation support", () => {
+  it("translationSchema description documents WLC OT-only constraint", () => {
+    assert.match(TRANSLATION_DESCRIPTION, /'wlc'/);
+    assert.match(TRANSLATION_DESCRIPTION, /Hebrew Old Testament only/);
+    assert.match(TRANSLATION_DESCRIPTION, /NT references return no results/);
+    assert.match(TRANSLATION_DESCRIPTION, /list_translations/);
+  });
   it("propagates translationSchema description to all tools and prompts", async () => {
     const server = createBibleDataServer();
 

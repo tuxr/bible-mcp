@@ -28,6 +28,7 @@ import {
   isApiError,
   parseCacheControl,
   parseRetryAfter,
+  shouldRetryRateLimit,
 } from "./api-client.ts";
 import { createTestFetchApi, mockResponse } from "./test-helpers.ts";
 
@@ -483,6 +484,14 @@ describe("createFetchApi rate-limit retries", () => {
     assert.equal(callCount, 2);
     assert.deepEqual(delays, [5000]);
     assert.deepEqual(result, { ok: true });
+  });
+
+  it("evaluates shouldRetryRateLimit strictly against maxRetryDelayMs", () => {
+    assert.equal(shouldRetryRateLimit(0), true);
+    assert.equal(shouldRetryRateLimit(5), true);
+    assert.equal(shouldRetryRateLimit(6), false);
+    assert.equal(shouldRetryRateLimit(60), false);
+    assert.equal(shouldRetryRateLimit(undefined), false);
   });
 
   it("retries immediately when Retry-After is zero", async () => {
@@ -1064,7 +1073,7 @@ describe("createFetchApi client IP forwarding and upstream timeout", () => {
   });
 });
 
-describe("normalizeLexiconId and getLexiconOccurrences", () => {
+describe("buildLexiconOccurrencesPath", () => {
   it("builds canonical occurrence paths and classifies them into the content cache bucket", () => {
     assert.equal(
       buildLexiconOccurrencesPath("g0025"),
@@ -1085,7 +1094,7 @@ describe("normalizeLexiconId and getLexiconOccurrences", () => {
   });
 });
 
-describe("buildCrossReferencesPath and getCrossReferences", () => {
+describe("buildCrossReferencesPath", () => {
   it("builds query paths with automatic fallback=bsb for single-testament editions", () => {
     assert.equal(
       buildCrossReferencesPath("John 3:16"),
