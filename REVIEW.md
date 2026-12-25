@@ -10,12 +10,16 @@ that any part of it needs.
 
 | Level | What | Who reviews |
 |---|---|---|
-| Low | Docs and comments, except tool descriptions, and local development settings that do not reach the deployed app | One independent reviewer |
+| Low | Docs and comments, except tool descriptions, and local development settings that do not reach the deployed app | Two independent reviewers |
 | Normal | Everything else | Two independent reviewers |
 | High | Rate limits, input limits, access to the private scripture service, deploy settings and CI | Two independent reviewers, and the owner approves the merge |
 
 An independent reviewer did not write the change and starts from the diff, not from
 the author's conclusions. An agent's approval never replaces the owner's.
+
+On every pull request, whatever its level, one reviewer is Codex and another is a
+fresh Claude subagent that did not write the change. The Claude review covers the
+final commit. Answering Codex's findings does not replace it.
 
 ## Serious problems in this repository
 
