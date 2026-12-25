@@ -47,7 +47,7 @@ the transport is up. Use an actual lookup to verify the backend.
    `main`. It skips a merge that changes only `*.md` files or `docs/`.
    Use `npm run deploy` only for an intentional manual deployment.
 2. In the Cloudflare dashboard, confirm the new `bible-mcp` deployment
-   and check Issues, sampled logs and metrics. Compare `GET /` with the expected
+   and check Issues, logs and metrics. Compare `GET /` with the expected
    [metadata](src/index.ts). A cached version string alone cannot identify
    a deployment.
 3. Connect an MCP client to the hosted endpoint. Compare `tools/list` and
