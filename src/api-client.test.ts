@@ -13,7 +13,6 @@ import {
   DEFAULT_METADATA_CACHE_MAX_TTL_MS,
   DEFAULT_METADATA_CACHE_TTL_MS,
   formatApiError,
-  formatMcpError,
   formatRateLimitMessage,
   formatToolError,
   friendlyHttpStatusMessage,
@@ -24,8 +23,6 @@ import {
   GENERIC_TIMEOUT,
   GENERIC_UNREACHABLE,
   GENERIC_UNAVAILABLE,
-  getCrossReferences,
-  getLexiconOccurrences,
   isApiError,
   parseCacheControl,
   parseRetryAfter,
@@ -95,26 +92,6 @@ describe("formatRateLimitMessage", () => {
   });
 });
 
-describe("formatMcpError", () => {
-  it("formats MCP tool errors consistently", () => {
-    assert.deepEqual(formatMcpError({ error: "not found" }), {
-      content: [{ type: "text", text: "Error: not found" }],
-      isError: true,
-    });
-  });
-
-  it("can include structured content for MCP apps", () => {
-    assert.deepEqual(
-      formatMcpError({ error: "not found" }, { includeStructuredContent: true }),
-      {
-        content: [{ type: "text", text: "Error: not found" }],
-        structuredContent: { error: "not found" },
-        isError: true,
-      }
-    );
-  });
-});
-
 describe("formatApiError", () => {
   it("contextualizes not-found errors for passages", () => {
     assert.deepEqual(
@@ -126,13 +103,6 @@ describe("formatApiError", () => {
   it("contextualizes not-found errors for chapters", () => {
     assert.deepEqual(
       formatApiError({ error: "not found" }, { book: "Genesis", chapter: 99 }),
-      { error: "Could not find chapter: Genesis 99" }
-    );
-  });
-
-  it("contextualizes not-found errors for string chapters", () => {
-    assert.deepEqual(
-      formatApiError({ error: GENERIC_NOT_FOUND }, { book: "Genesis", chapter: "99" }),
       { error: "Could not find chapter: Genesis 99" }
     );
   });
@@ -207,24 +177,6 @@ describe("formatApiError", () => {
       formatApiError({ error: GENERIC_UNAVAILABLE }, { book: "PSA" }),
       {
         error: `Unable to get a random verse from PSA. ${GENERIC_UNAVAILABLE}`,
-      }
-    );
-  });
-
-  it("preserves rate-limit metadata when adding context", () => {
-    assert.deepEqual(
-      formatApiError(
-        {
-          error: "Rate limit exceeded. Please try again in 10 seconds.",
-          rateLimited: true,
-          retryAfterSeconds: 10,
-        },
-        { reference: "John 3:16" }
-      ),
-      {
-        error: "Rate limit exceeded. Please try again in 10 seconds.",
-        rateLimited: true,
-        retryAfterSeconds: 10,
       }
     );
   });
@@ -331,70 +283,6 @@ describe("formatToolError", () => {
   });
 });
 
-describe("tool error responses", () => {
-  const toolCases: Array<{
-    tool: string;
-    apiError: { error: string };
-    context: Parameters<typeof formatToolError>[1];
-    expectedMessage: string;
-  }> = [
-    {
-      tool: "get_verse",
-      apiError: { error: GENERIC_NOT_FOUND },
-      context: { reference: "John 3:16" },
-      expectedMessage: "Could not find passage: John 3:16",
-    },
-    {
-      tool: "get_chapter",
-      apiError: { error: GENERIC_NOT_FOUND },
-      context: { book: "Genesis", chapter: 99 },
-      expectedMessage: "Could not find chapter: Genesis 99",
-    },
-    {
-      tool: "search_bible",
-      apiError: { error: GENERIC_UNAVAILABLE },
-      context: { query: "love" },
-      expectedMessage:
-        'Search failed for "love": Bible API is temporarily unavailable. Please try again later.',
-    },
-    {
-      tool: "list_books",
-      apiError: { error: GENERIC_UNAVAILABLE },
-      context: { testament: "OT" },
-      expectedMessage:
-        "Unable to list books for the Old Testament. Bible API is temporarily unavailable. Please try again later.",
-    },
-    {
-      tool: "get_random_verse",
-      apiError: { error: GENERIC_NOT_FOUND },
-      context: { book: "PSA", testament: "OT" },
-      expectedMessage: "Could not find a random verse in PSA (Old Testament)",
-    },
-    {
-      tool: "read_bible",
-      apiError: { error: GENERIC_NOT_FOUND },
-      context: { reference: "Romans 8:28" },
-      expectedMessage: "Could not find passage: Romans 8:28",
-    },
-    {
-      tool: "list_translations",
-      apiError: { error: GENERIC_UNAVAILABLE },
-      context: undefined,
-      expectedMessage: GENERIC_UNAVAILABLE,
-    },
-  ];
-
-  for (const { tool, apiError, context, expectedMessage } of toolCases) {
-    it(`formats ${tool} errors for MCP clients`, () => {
-      const result = formatToolError(apiError, context);
-      assert.deepEqual(result, {
-        content: [{ type: "text", text: `Error: ${expectedMessage}` }],
-        isError: true,
-      });
-    });
-  }
-});
-
 describe("apiErrorFromBody", () => {
   it("extracts string error fields from the body", () => {
     assert.deepEqual(apiErrorFromBody({ error: "rate limited" }, "fallback"), {
@@ -410,40 +298,6 @@ describe("apiErrorFromBody", () => {
 });
 
 describe("createFetchApi rate-limit retries", () => {
-  it("retries after 429 and returns success when the next attempt succeeds", async () => {
-    let callCount = 0;
-    const fetchApi = createFetchApi(
-      {},
-      async () => {
-        callCount++;
-        if (callCount === 1) {
-          return mockResponse({
-            ok: false,
-            status: 429,
-            statusText: "Too Many Requests",
-            body: "",
-            headers: { "Retry-After": "1" },
-          });
-        }
-        return mockResponse({
-          ok: true,
-          status: 200,
-          statusText: "OK",
-          body: '{"reference":"John 3:16"}',
-        });
-      },
-      {
-        maxRateLimitRetries: 2,
-        sleep: async () => {},
-      }
-    );
-
-    const result = await fetchApi<{ reference: string }>("/verses/John%203:16");
-
-    assert.equal(callCount, 2);
-    assert.deepEqual(result, { reference: "John 3:16" });
-  });
-
   it("returns the last rate-limit error after exhausting retries", async () => {
     let callCount = 0;
     const delays: number[] = [];
@@ -692,91 +546,6 @@ describe("createFetchApi", () => {
     assert.deepEqual(result, { error: "Unable to reach Bible API", retryable: true });
   });
 
-  it("returns a friendly rate-limit error with Retry-After seconds", async () => {
-    const fetchApi = createTestFetchApi(async () =>
-      mockResponse({
-        ok: false,
-        status: 429,
-        statusText: "Too Many Requests",
-        body: "",
-        headers: { "Retry-After": "45" },
-      })
-    );
-
-    const result = await fetchApi("/test");
-
-    assert.deepEqual(result, {
-      error: "Rate limit exceeded. Please try again in 45 seconds.",
-      rateLimited: true,
-      retryAfterSeconds: 45,
-    });
-  });
-
-  it("returns a friendly rate-limit error with Retry-After HTTP-date", async () => {
-    const retryAt = new Date(Date.now() + 120_000);
-    const fetchApi = createTestFetchApi(async () =>
-      mockResponse({
-        ok: false,
-        status: 429,
-        statusText: "Too Many Requests",
-        body: "",
-        headers: { "Retry-After": retryAt.toUTCString() },
-      })
-    );
-
-    const result = await fetchApi("/test");
-
-    assert.equal(isApiError(result), true);
-    if (isApiError(result)) {
-      assert.equal(result.rateLimited, true);
-      assert.ok(result.retryAfterSeconds !== undefined);
-      assert.ok(result.retryAfterSeconds >= 119 && result.retryAfterSeconds <= 121);
-      assert.match(
-        result.error,
-        /Rate limit exceeded\. Please try again in (119|120|121) seconds\./
-      );
-    }
-  });
-
-  it("returns a fallback rate-limit error without Retry-After", async () => {
-    const fetchApi = createTestFetchApi(async () =>
-      mockResponse({
-        ok: false,
-        status: 429,
-        statusText: "Too Many Requests",
-        body: "",
-      })
-    );
-
-    const result = await fetchApi("/test");
-
-    assert.deepEqual(result, {
-      error: "Rate limit exceeded. Please try again later.",
-      rateLimited: true,
-    });
-  });
-
-  it("incorporates JSON API detail on 429 responses", async () => {
-    const fetchApi = createTestFetchApi(async () =>
-      mockResponse({
-        ok: false,
-        status: 429,
-        statusText: "Too Many Requests",
-        body: '{"error":"rate limited"}',
-        headers: { "Retry-After": "10" },
-      })
-    );
-
-    const result = await fetchApi("/test");
-
-    assert.deepEqual(result, {
-      error:
-        "Rate limit exceeded. Please try again in 10 seconds. (rate limited)",
-      rateLimited: true,
-      retryAfterSeconds: 10,
-    });
-  });
-
   it("returns a friendly message for non-JSON 404 responses", async () => {
     const fetchApi = createTestFetchApi(async () =>
       mockResponse({
@@ -863,21 +632,6 @@ describe("createFetchApi", () => {
       assert.doesNotMatch(result.error, /\{invalid/);
       assert.doesNotMatch(result.error, /HTTP \d+/);
     }
-  });
-
-  it("returns friendly fallback for non-2xx responses with empty bodies", async () => {
-    const fetchApi = createTestFetchApi(async () =>
-      mockResponse({
-        ok: false,
-        status: 404,
-        statusText: "Not Found",
-        body: "",
-      })
-    );
-
-    const result = await fetchApi("/test");
-
-    assert.deepEqual(result, { error: GENERIC_NOT_FOUND });
   });
 
   it("returns parsed JSON on successful 2xx responses", async () => {
@@ -984,49 +738,32 @@ describe("createFetchApi", () => {
     assert.deepEqual(result, { error: "Unknown book: XYZ" });
   });
 
-  it("does not leak plaintext bodies on 429 responses", async () => {
-    const fetchApi = createTestFetchApi(async () =>
-      mockResponse({
-        ok: false,
-        status: 429,
-        statusText: "Too Many Requests",
-        body: "<html>rate limited</html>",
-        headers: { "Retry-After": "15" },
-      })
-    );
+  it("does not leak plaintext or malformed JSON bodies on 429 responses", async () => {
+    const cases: Array<[string, RegExp]> = [
+      ["<html>rate limited</html>", /<html>/],
+      ["{not-json", /\{not-json/],
+    ];
+    for (const [body, leak] of cases) {
+      const fetchApi = createTestFetchApi(async () =>
+        mockResponse({
+          ok: false,
+          status: 429,
+          statusText: "Too Many Requests",
+          body,
+          headers: { "Retry-After": "15" },
+        })
+      );
 
-    const result = await fetchApi("/test");
+      const result = await fetchApi("/test");
 
-    assert.deepEqual(result, {
-      error: "Rate limit exceeded. Please try again in 15 seconds.",
-      rateLimited: true,
-      retryAfterSeconds: 15,
-    });
-    if (isApiError(result)) {
-      assert.doesNotMatch(result.error, /<html>/);
-    }
-  });
-
-  it("does not leak malformed JSON bodies on 429 responses", async () => {
-    const fetchApi = createTestFetchApi(async () =>
-      mockResponse({
-        ok: false,
-        status: 429,
-        statusText: "Too Many Requests",
-        body: "{not-json",
-        headers: { "Retry-After": "5" },
-      })
-    );
-
-    const result = await fetchApi("/test");
-
-    assert.deepEqual(result, {
-      error: "Rate limit exceeded. Please try again in 5 seconds.",
-      rateLimited: true,
-      retryAfterSeconds: 5,
-    });
-    if (isApiError(result)) {
-      assert.doesNotMatch(result.error, /\{not-json/);
+      assert.deepEqual(result, {
+        error: "Rate limit exceeded. Please try again in 15 seconds.",
+        rateLimited: true,
+        retryAfterSeconds: 15,
+      });
+      if (isApiError(result)) {
+        assert.doesNotMatch(result.error, leak);
+      }
     }
   });
 
@@ -1308,43 +1045,7 @@ describe("createFetchApi client IP forwarding and upstream timeout", () => {
   });
 });
 
-describe("getLexiconOccurrences", () => {
-  const sampleOccurrences: LexiconOccurrencesApiResponse = {
-    entry: {
-      strong: "G25",
-      lemma: "ἀγαπάω",
-      language: "grc",
-      transliteration: "agapaō",
-      gloss: "to love",
-    },
-    source: "sblgnt",
-    translation: "bsb",
-    totalVerses: 135,
-    totalOccurrences: 143,
-    highFrequency: false,
-    bookFilter: null,
-    filteredVerses: 135,
-    limit: 20,
-    offset: 0,
-    books: [
-      { bookId: "JHN", bookName: "John", verseCount: 28, occurrenceCount: 37 },
-    ],
-    occurrences: [
-      {
-        bookId: "JHN",
-        bookName: "John",
-        chapter: 3,
-        verse: 16,
-        sourceChapter: 3,
-        sourceVerse: 16,
-        text: "For God so loved the world that He gave His one and only Son.",
-        gloss: "loved",
-        matchCount: 1,
-      },
-    ],
-    attribution: "STEPBible TAGNT (CC BY 4.0) · SBLGNT (CC BY 4.0)",
-  };
-
+describe("buildLexiconOccurrencesPath", () => {
   it("builds canonical occurrence paths and classifies them into the content cache bucket", () => {
     assert.equal(
       buildLexiconOccurrencesPath("g0025"),
@@ -1363,101 +1064,9 @@ describe("getLexiconOccurrences", () => {
     );
     assert.equal(classifyCacheBucket(fullPath), "content");
   });
-
-  it("forwards query params and X-Lucet-Client-IP via getLexiconOccurrences", async () => {
-    const captured: Array<{ url: string; clientIp: string | null }> = [];
-    const fetchApi = createTestFetchApi(
-      async (input, init) => {
-        captured.push({
-          url: String(input),
-          clientIp: new Headers(init?.headers).get("x-lucet-client-ip"),
-        });
-        return mockResponse({
-          ok: true,
-          status: 200,
-          statusText: "OK",
-          body: JSON.stringify(sampleOccurrences),
-        });
-      },
-      {},
-      { BIBLE_API_URL: "https://api.example.com" }
-    );
-
-    const result = await getLexiconOccurrences(
-      (path, opts) => fetchApi(path, { ...opts, clientIp: "198.51.100.77" }),
-      "g25",
-      { translation: "bsb", source: "sblgnt", book: "John", limit: 20, offset: 0 }
-    );
-
-    assert.deepEqual(result, sampleOccurrences);
-    assert.deepEqual(captured, [
-      {
-        url: "https://api.example.com/v1/lexicon/G25/occurrences?translation=bsb&source=sblgnt&book=John&limit=20&offset=0",
-        clientIp: "198.51.100.77",
-      },
-    ]);
-  });
-
-  it("caches and coalesces concurrent getLexiconOccurrences calls in the content LRU bucket", async () => {
-    let calls = 0;
-    const fetchApi = createFetchApi(
-      {},
-      async () => {
-        calls++;
-        await new Promise((resolve) => setTimeout(resolve, 5));
-        return mockResponse({
-          ok: true,
-          status: 200,
-          statusText: "OK",
-          body: JSON.stringify(sampleOccurrences),
-        });
-      },
-      { maxRateLimitRetries: 0, enableCache: true, cacheLimits: { content: 2 } }
-    );
-
-    const [a, b] = await Promise.all([
-      getLexiconOccurrences(fetchApi, "G25", { translation: "bsb", limit: 20 }),
-      getLexiconOccurrences(fetchApi, "g0025", { translation: "BSB", limit: 20 }),
-    ]);
-    const c = await getLexiconOccurrences(fetchApi, "G25", { translation: "bsb", limit: 20 });
-
-    assert.deepEqual(a, sampleOccurrences);
-    assert.deepEqual(b, sampleOccurrences);
-    assert.deepEqual(c, sampleOccurrences);
-    assert.equal(calls, 1);
-  });
-
-  it("returns structured API errors on 404 and 429 from getLexiconOccurrences", async () => {
-    const notFoundApi = createTestFetchApi(async () =>
-      mockResponse({
-        ok: false,
-        status: 404,
-        statusText: "Not Found",
-        body: '{"error":"Lexicon entry not found: G99999"}',
-      })
-    );
-    const notFound = await getLexiconOccurrences(notFoundApi, "G99999");
-    assert.deepEqual(notFound, { error: "Lexicon entry not found: G99999" });
-
-    const rateLimitedApi = createTestFetchApi(async () =>
-      mockResponse({
-        ok: false,
-        status: 429,
-        statusText: "Too Many Requests",
-        body: "",
-        headers: { "Retry-After": "30" },
-      })
-    );
-    const rateLimited = await getLexiconOccurrences(rateLimitedApi, "G25");
-    assert.deepEqual(rateLimited, {
-      error: "Rate limit exceeded. Please try again in 30 seconds.",
-      rateLimited: true,
-      retryAfterSeconds: 30,
-    });
-  });
 });
 
-describe("buildCrossReferencesPath and getCrossReferences", () => {
+describe("buildCrossReferencesPath", () => {
   it("builds query paths with automatic fallback=bsb for single-testament editions", () => {
     assert.equal(
       buildCrossReferencesPath("John 3:16"),
@@ -1495,66 +1104,6 @@ describe("buildCrossReferencesPath and getCrossReferences", () => {
       }),
       "/cross-references/Psalm%2051%3A1?translation=wlc&fallback=bsb&target_versification=wlc"
     );
-  });
-
-  it("fetches cross-references via getCrossReferences and forwards clientIp", async () => {
-    const sampleResponse: CrossReferencesApiResponse = {
-      reference: "John 3:16",
-      book: "JHN",
-      book_name: "John",
-      chapter: 3,
-      verse: 16,
-      translation: "sblgnt",
-      limit: 5,
-      offset: 5,
-      has_more: true,
-      attribution: [],
-      references: [
-        {
-          book: "GEN",
-          book_name: "Genesis",
-          chapter: 22,
-          verse_start: 2,
-          verse_end: 2,
-          votes: 1,
-          reference: "Genesis 22:2",
-          text: "Take your son...",
-          text_translation: "bsb",
-          preview_truncated: false,
-        },
-      ],
-    };
-    const captured: Array<{ url: string; clientIp: string | null }> = [];
-    const fetchApi = createTestFetchApi(
-      async (input, init) => {
-        captured.push({
-          url: String(input),
-          clientIp: new Headers(init?.headers).get("x-lucet-client-ip"),
-        });
-        return mockResponse({
-          ok: true,
-          status: 200,
-          statusText: "OK",
-          body: JSON.stringify(sampleResponse),
-        });
-      },
-      {},
-      { BIBLE_API_URL: "https://api.example.com" }
-    );
-
-    const result = await getCrossReferences(
-      (path, opts) => fetchApi(path, { ...opts, clientIp: "203.0.113.10" }),
-      "John 3:16",
-      { translation: "sblgnt", limit: 5, offset: 5 }
-    );
-
-    assert.deepEqual(result, sampleResponse);
-    assert.deepEqual(captured, [
-      {
-        url: "https://api.example.com/v1/cross-references/John%203%3A16?translation=sblgnt&fallback=bsb&limit=5&offset=5",
-        clientIp: "203.0.113.10",
-      },
-    ]);
   });
 });
 

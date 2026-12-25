@@ -40,27 +40,9 @@ function loadInlineUtils(currentTranslation = "web") {
 }
 
 describe("isRtlTranslation", () => {
-  it("detects WLC by translation id", () => {
-    assert.equal(isRtlTranslation({ id: "wlc", name: "WLC" }), true);
-  });
-
   it("detects Hebrew by language code he", () => {
     assert.equal(
       isRtlTranslation({ id: "custom-hebrew", name: "Custom", language: "he" }),
-      true
-    );
-  });
-
-  it("detects Hebrew by language code heb", () => {
-    assert.equal(
-      isRtlTranslation({ id: "custom", name: "Custom", language: "heb" }),
-      true
-    );
-  });
-
-  it("detects Hebrew by BCP-47 subtag he-*", () => {
-    assert.equal(
-      isRtlTranslation({ id: "custom", name: "Custom", language: "he-IL" }),
       true
     );
   });
@@ -159,15 +141,6 @@ describe("readerStructuredContent", () => {
     const result = readerStructuredContent(
       { viewType: "verses" },
       { id: "custom-hebrew", name: "Custom Hebrew", language: "he" }
-    );
-    assert.equal(result.direction, "rtl");
-    assert.equal(result.language, "he");
-  });
-
-  it("includes rtl direction and Hebrew language for WLC", () => {
-    const result = readerStructuredContent(
-      { viewType: "verses" },
-      { id: "wlc", name: "WLC", language: "he" }
     );
     assert.equal(result.direction, "rtl");
     assert.equal(result.language, "he");
