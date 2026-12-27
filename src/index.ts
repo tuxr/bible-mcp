@@ -41,7 +41,7 @@ const SERVER_INFO = {
   description:
     "Lucet Bible MCP server for verse lookup, chapter reading, full-text search, translation comparison, and Greek/Hebrew lexicon study",
   website: "https://lucetbible.com",
-  documentation: "https://tuxr.github.io/bible-mcp",
+  documentation: "https://lucetbible.com/mcp",
   mcp_endpoint: "/mcp",
   tools: [
     "read_bible",
