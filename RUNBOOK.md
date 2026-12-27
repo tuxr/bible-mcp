@@ -1,8 +1,7 @@
 # Verify and release Lucet Bible MCP
 
-[The setup page](https://lucetbible.com/mcp) is part of `bible-web`. An [older
-guide](https://tuxr.github.io/bible-mcp/) is published from [docs](docs/). The [wiki](https://github.com/tuxr/bible-mcp/wiki) has its own
-Git history. The [Worker](src/index.ts) serves discovery at
+[The setup page](https://lucetbible.com/mcp) is part of `bible-web` and ships
+from there. The [Worker](src/index.ts) serves discovery at
 [the server root](https://mcp.lucetbible.com/) and Streamable HTTP at
 `https://mcp.lucetbible.com/mcp`.
 
@@ -37,14 +36,14 @@ the transport is up. Use an actual lookup to verify the backend.
   Without it, the language tag decides, then the script, then the ID `wlc`.
   The recognized languages and scripts are in `src/scripture-contracts.ts`.
   Test both text output and reader layout, including switching back to English.
-- Update descriptions, examples, coverage tests, the guide and wiki if needed.
+- Update descriptions, examples, coverage tests, the README and the setup page if needed.
   Keep the Worker version, SDK server version and package version aligned
   when cutting a versioned release.
 
 ## Ship and verify
 
 1. Merge the reviewed PR after local checks pass. Workers Builds deploys
-   `main`. It skips a merge that changes only `*.md` files or `docs/`.
+   `main`. It skips a merge that changes only `*.md` files.
    Use `npm run deploy` only for an intentional manual deployment.
 2. In the Cloudflare dashboard, confirm the new `bible-mcp` deployment
    and check Issues, logs and metrics. Compare `GET /` with the expected
@@ -52,8 +51,7 @@ the transport is up. Use an actual lookup to verify the backend.
    a deployment.
 3. Connect an MCP client to the hosted endpoint. Compare `tools/list` and
    `prompts/list` with the root metadata. Then check the relevant rows below.
-4. For guide changes, verify the published page, copy button, client switcher
-   and links. Verify wiki changes on GitHub separately.
+4. For setup page changes, follow the release checks in `bible-web`.
 
 | Check | Expected result |
 | --- | --- |
@@ -71,4 +69,4 @@ Each Worker isolate caches the result for 10 seconds. If it is degraded,
 check the binding and upstream deployment before changing the MCP transport.
 For a regression, restore the last known good Worker in Cloudflare and
 revert the offending change via PR. A Worker rollback leaves scripture
-data, GitHub Pages and wiki history untouched.
+data untouched.

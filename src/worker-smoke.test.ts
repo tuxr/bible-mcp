@@ -42,22 +42,18 @@ it("boots the local Worker and serves the advertised MCP catalog and reader", { 
   assert.deepEqual(info.tools.sort(), tools.map((tool) => tool.name).sort());
   assert.deepEqual(info.prompts.sort(), prompts.map((prompt) => prompt.name).sort());
 
-  await t.test("keeps the public guide, README and plugin aligned with discovery", async () => {
+  await t.test("keeps the README and plugin aligned with discovery", async () => {
     const read = (path: string) => readFile(new URL(path, import.meta.url), "utf8");
-    const [page, readme, skill, config] = await Promise.all([
-      read("../docs/index.html"),
+    const [readme, skill, config] = await Promise.all([
       read("../README.md"),
       read("../skills/scripture-lookup/SKILL.md"),
       read("../mcp.json"),
     ]);
     const names = (text: string, pattern: RegExp) =>
       Array.from(text.matchAll(pattern), (match) => match[1]).sort();
-    assert.deepEqual(names(page, /class="tool-name"[^>]*>([\w-]+)</g), info.tools);
-    assert.deepEqual(names(page, /class="prompt-name"[^>]*>([\w-]+)</g), info.prompts);
     assert.deepEqual(names(readme, /^\|\s*`([\w-]+)`\s*\|/gm), [...info.tools, ...info.prompts].sort());
     assert.deepEqual(names(skill, /^- \*\*`(\w+_\w+)`\*\*/gm), info.tools);
     const endpoint = JSON.parse(config).mcpServers.bible.url;
-    assert.equal(page.match(/id="mcp-url">([^<]+)/)?.[1], endpoint);
     assert.ok(readme.includes(endpoint));
   });
 
