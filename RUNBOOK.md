@@ -1,7 +1,7 @@
 # Verify and release Lucet Bible MCP
 
-[The hosted guide](https://tuxr.github.io/bible-mcp/) is published from
-[docs](docs/). The [wiki](https://github.com/tuxr/bible-mcp/wiki) has its own
+[The setup page](https://lucetbible.com/mcp) is part of `bible-web`. An [older
+guide](https://tuxr.github.io/bible-mcp/) is published from [docs](docs/). The [wiki](https://github.com/tuxr/bible-mcp/wiki) has its own
 Git history. The [Worker](src/index.ts) serves discovery at
 [the server root](https://mcp.lucetbible.com/) and Streamable HTTP at
 `https://mcp.lucetbible.com/mcp`.

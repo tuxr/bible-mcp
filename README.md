@@ -8,8 +8,8 @@ using **Streamable HTTP**. No API key or local installation is required.
 https://mcp.lucetbible.com/mcp
 ```
 
+[Set up your app](https://lucetbible.com/mcp) ·
 [Setup by client](https://github.com/tuxr/bible-mcp/wiki/Client-Setup) ·
-[Tool guide](https://tuxr.github.io/bible-mcp/) ·
 [Read on the web](https://lucetbible.com) ·
 [Contributor wiki](https://github.com/tuxr/bible-mcp/wiki)
 
