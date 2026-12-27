@@ -17,10 +17,10 @@ ask for the passage as text.
 
 ## Connect
 
-The [setup page](https://lucetbible.com/mcp) has steps for Claude, ChatGPT,
-Claude Code and links for other apps. For an app with a JSON configuration,
-such as Cursor (`.cursor/mcp.json`, or `~/.cursor/mcp.json` for all projects),
-add this entry beside any servers you already have.
+The [setup page](https://lucetbible.com/mcp) has steps for Claude, ChatGPT and
+Claude Code, and links to guides for other apps. For Cursor, add this entry to
+`.cursor/mcp.json`, or to `~/.cursor/mcp.json` for all projects, beside any
+servers you already have. Other apps may use a different format.
 
 ```json
 {
@@ -122,9 +122,10 @@ binding. See the [release runbook](RUNBOOK.md) for verification and deployment.
    input at module scope and reuse the shared schemas.
 2. Add the name to `SERVER_INFO` in [index.ts](src/index.ts), and to the tables
    above. Add tools to the [plugin skill](skills/scripture-lookup/SKILL.md) too.
-3. Cover success, invalid input and upstream failure in
-   [mcp-handlers.test.ts](src/mcp-handlers.test.ts), then run the checks above.
-   A smoke test fails if the published names differ.
+3. Cover success and invalid input in
+   [mcp-handlers.test.ts](src/mcp-handlers.test.ts), and upstream failure for
+   tools. Then run the checks above. A smoke test fails if the published names
+   differ.
 
 [AGENTS.md](AGENTS.md) has the rules for tools, caching and the interactive reader.
 
